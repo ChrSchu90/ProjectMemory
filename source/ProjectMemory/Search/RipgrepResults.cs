@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Tools;
 
 /// <summary>Validates ripgrep JSONL and projects completed match records into one deterministic page.</summary>
 /// <param name="projectId">The revalidated project UUID.</param>
@@ -84,7 +85,7 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
 
     #region Private Methods
 
-    private static MemoryFileException Invalid() => new("SEARCH_PROTOCOL");
+    private static MemoryFileException Invalid() => new(ErrorCode.SearchProtocol);
 
     private static string Text(JsonElement value)
     {
@@ -110,7 +111,7 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
         foreach (var sub in data.GetProperty("submatches").EnumerateArray())
         {
             if (++_spans > MaxSubmatches)
-                throw new MemoryFileException("SCAN_LIMIT", new("submatches", MaxSubmatches, "submatches"));
+                throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.Submatches, MaxSubmatches, ErrorUnit.Submatches));
             var start = sub.GetProperty("start").GetInt32();
             var end = sub.GetProperty("end").GetInt32();
             if (start < 0 || start > end || end > utf8.Length || (spans.Count > 0 && start < spans[^1].EndByte)
@@ -124,7 +125,7 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
         if (request.Output.Before + request.Output.After > 0)
         {
             if (last - line + _context.Count > MaxContextLines)
-                throw new MemoryFileException("SCAN_LIMIT", new("context_lines", MaxContextLines, "lines"));
+                throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.ContextLines, MaxContextLines, ErrorUnit.Lines));
             var number = line;
             foreach (var part in body.Split('\n'))
             {

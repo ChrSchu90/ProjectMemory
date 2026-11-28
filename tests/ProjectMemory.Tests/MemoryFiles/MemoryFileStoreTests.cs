@@ -105,14 +105,14 @@ public sealed class MemoryFileStoreTests
         }
 
         var hash = Convert.ToHexStringLower(SHA256.HashData("outside"u8));
-        Refused(() => _store.Read(_project, PathInProject, 1, 1), "UNSAFE_PATH");
-        Refused(() => _store.Write(_project, PathInProject, "new", hash, default), "UNSAFE_PATH");
-        Refused(() => _store.Write(_project, PathInProject, "new", null, default), "UNSAFE_PATH");
-        Refused(() => _store.Delete(_project, PathInProject, hash, default), "UNSAFE_PATH");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1), ErrorCode.UnsafePath);
+        Refused(() => _store.Write(_project, PathInProject, "new", hash, default), ErrorCode.UnsafePath);
+        Refused(() => _store.Write(_project, PathInProject, "new", null, default), ErrorCode.UnsafePath);
+        Refused(() => _store.Delete(_project, PathInProject, hash, default), ErrorCode.UnsafePath);
         if (kind != "directory")
         {
-            Refused(() => _store.List(_project, "", 0, 50, default), "UNSAFE_PATH");
-            Refused(() => Search("outside", "", 0, 50, default), "UNSAFE_PATH");
+            Refused(() => _store.List(_project, "", 0, 50, default), ErrorCode.UnsafePath);
+            Refused(() => Search("outside", "", 0, 50, default), ErrorCode.UnsafePath);
         }
         Assert.AreEqual("outside", File.ReadAllText(outside));
         Assert.HasCount(1, Directory.GetFileSystemEntries(_parent));
@@ -157,7 +157,7 @@ public sealed class MemoryFileStoreTests
         Assert.ThrowsExactly<IOException>(() => _store.Write(_project, PathInProject, after, old.ContentHash, default));
         Assert.AreEqual(before, pinned.ReadToEnd());
         Assert.AreEqual(after, File.ReadAllText(file));
-        Refused(() => _store.Delete(_project, PathInProject, old.ContentHash, default), "CONFLICT");
+        Refused(() => _store.Delete(_project, PathInProject, old.ContentHash, default), ErrorCode.Conflict);
         Assert.HasCount(1, Directory.GetFiles(_parent));
     }
 
@@ -313,8 +313,8 @@ public sealed class MemoryFileStoreTests
     public void NavigationRefusesLinkedFolder(string folder)
     {
         Directory.CreateSymbolicLink(Path.Combine(Path.GetDirectoryName(_parent)!, "redirect"), _outside);
-        Refused(() => _store.List(_project, folder, 0, 1, default), "UNSAFE_PATH");
-        Refused(() => Search("outside", folder, 0, 1, default), "UNSAFE_PATH");
+        Refused(() => _store.List(_project, folder, 0, 1, default), ErrorCode.UnsafePath);
+        Refused(() => Search("outside", folder, 0, 1, default), ErrorCode.UnsafePath);
     }
 
     /// <summary>
@@ -385,9 +385,9 @@ public sealed class MemoryFileStoreTests
 
         Assert.IsEmpty(_store.List(_project, "nested", 0, 50, default).Paths);
         File.WriteAllText(Path.Combine(_parent, ".extra"), "");
-        var details = new ErrorDetails("directory_entries", MemoryFileStore.MaximumEntries, "entries");
-        Refused(() => _store.List(_project, "nested", 0, 50, default), "SCAN_LIMIT", details);
-        Refused(() => Search("needle", "nested", 0, 50, default), "SCAN_LIMIT", details);
+        var details = new ErrorDetails(ErrorReason.DirectoryEntries, MemoryFileStore.MaximumEntries, ErrorUnit.Entries);
+        Refused(() => _store.List(_project, "nested", 0, 50, default), ErrorCode.ScanLimit, details);
+        Refused(() => Search("needle", "nested", 0, 50, default), ErrorCode.ScanLimit, details);
         Assert.IsEmpty(_store.List(_project, "nested/" + empty.Name, 0, 50, default).Paths);
     }
 
@@ -405,7 +405,7 @@ public sealed class MemoryFileStoreTests
                 Thread.Sleep(TimeSpan.FromMilliseconds(5100));
             }
         };
-        Refused(() => _store.List(_project, "nested", 0, 1, default), "SCAN_LIMIT", new("directory_scan_time", 5000, "milliseconds"));
+        Refused(() => _store.List(_project, "nested", 0, 1, default), ErrorCode.ScanLimit, new(ErrorReason.DirectoryScanTime, 5000, ErrorUnit.Milliseconds));
 
         using var cancelled = new CancellationTokenSource();
         _observe = point =>
@@ -459,7 +459,7 @@ public sealed class MemoryFileStoreTests
         var exact = Search("needle", "", 0, 1, default);
         Assert.IsEmpty(exact.Matches);
         File.WriteAllText(Path.Combine(_parent, "extra.md"), "a");
-        Refused(() => Search("needle", "", 0, 1, default), "SCAN_LIMIT", new("candidate_bytes", 16L * MemoryFileStore.MaximumBytes, "bytes"));
+        Refused(() => Search("needle", "", 0, 1, default), ErrorCode.ScanLimit, new(ErrorReason.CandidateBytes, 16L * MemoryFileStore.MaximumBytes, ErrorUnit.Bytes));
     }
 
     /// <summary>
@@ -478,14 +478,14 @@ public sealed class MemoryFileStoreTests
         Assert.AreEqual(MemoryFileStore.MaximumBytes, full.ReturnedBytes);
         Assert.IsTrue(full.IsComplete);
         Assert.IsNull(full.NextByteOffset);
-        Refused(() => _store.Write(_project, PathInProject, limit + "a", created.ContentHash, default), "CONTENT_TOO_LARGE");
+        Refused(() => _store.Write(_project, PathInProject, limit + "a", created.ContentHash, default), ErrorCode.ContentTooLarge);
         File.AppendAllText(file, "a");
-        Refused(() => _store.Read(_project, PathInProject, 1, 1), "CONTENT_TOO_LARGE");
-        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), "CONTENT_TOO_LARGE");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1), ErrorCode.ContentTooLarge);
+        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), ErrorCode.ContentTooLarge);
         File.WriteAllBytes(file, [(byte)'a', (byte)'b', (byte)'c', (byte)'\n', 0xff]);
-        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), "INVALID_ENCODING");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), ErrorCode.InvalidEncoding);
         File.WriteAllBytes(file, [0xff]);
-        Refused(() => _store.Read(_project, PathInProject, 1, 1), "INVALID_ENCODING");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1), ErrorCode.InvalidEncoding);
         _store.Delete(_project, PathInProject, Convert.ToHexStringLower(SHA256.HashData(new byte[] { 0xff })), default);
         Assert.IsFalse(File.Exists(file));
         Assert.IsFalse(MemoryFileStore.ValidPath(new string('ä', 127) + ".md"));
@@ -605,9 +605,9 @@ public sealed class MemoryFileStoreTests
         Assert.AreEqual("", exhausted.Content);
         Assert.IsFalse(exhausted.IsComplete);
         Assert.IsNull(exhausted.NextByteOffset);
-        Refused(() => _store.Read(_project, PathInProject, 2, 1, start - 1, 4), "INVALID_ARGUMENT");
-        Refused(() => _store.Read(_project, PathInProject, 2, 1, start + 1, 4), "INVALID_ARGUMENT");
-        Refused(() => _store.Read(_project, PathInProject, 2, 1, end + 1, 4), "INVALID_ARGUMENT");
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, start - 1, 4), ErrorCode.InvalidArgument);
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, start + 1, 4), ErrorCode.InvalidArgument);
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, end + 1, 4), ErrorCode.InvalidArgument);
     }
 
     /// <summary>
@@ -641,7 +641,7 @@ public sealed class MemoryFileStoreTests
             Assert.IsNull(empty.NextByteOffset);
         }
 
-        Refused(() => _store.Read(_project, PathInProject, 1, int.MaxValue, size + 1, 4), "INVALID_ARGUMENT");
+        Refused(() => _store.Read(_project, PathInProject, 1, int.MaxValue, size + 1, 4), ErrorCode.InvalidArgument);
     }
 
     /// <summary>
@@ -650,14 +650,14 @@ public sealed class MemoryFileStoreTests
     [TestMethod]
     public void RejectsNulContentWithoutStorageChanges()
     {
-        Refused(() => _store.Write(_project, "new/nested/file.md", "before\0after", null, default), "INVALID_CONTENT");
+        Refused(() => _store.Write(_project, "new/nested/file.md", "before\0after", null, default), ErrorCode.InvalidContent);
         Assert.IsFalse(Directory.Exists(Path.Combine(Path.GetDirectoryName(_parent)!, "new")));
 
         const string content = "Grüße 🌍\r\n";
         var created = _store.Write(_project, PathInProject, content, null, default);
         var file = Path.Combine(_parent, "file.md");
         var bytes = File.ReadAllBytes(file);
-        Refused(() => _store.Write(_project, PathInProject, "\0", created.ContentHash, default), "INVALID_CONTENT");
+        Refused(() => _store.Write(_project, PathInProject, "\0", created.ContentHash, default), ErrorCode.InvalidContent);
         CollectionAssert.AreEqual(bytes, File.ReadAllBytes(file));
         CollectionAssert.AreEqual(new[] { file }, Directory.GetFiles(_parent));
         var read = _store.Read(_project, PathInProject, 1, int.MaxValue);
@@ -701,13 +701,13 @@ public sealed class MemoryFileStoreTests
         {
             Assert.AreEqual(!OperatingSystem.IsWindows(), MemoryFileStore.ValidPath(path), path);
             if (OperatingSystem.IsWindows())
-                Refused(() => _store.Write(_project, path, "text", null, default), "INVALID_PATH");
+                Refused(() => _store.Write(_project, path, "text", null, default), ErrorCode.InvalidPath);
         }
 
         foreach (var folder in new[] { "CON", "notes/COM2", "AUX.notes" })
         {
             Refused(() => _store.List(_project, folder, 0, 1, default),
-                OperatingSystem.IsWindows() ? "INVALID_PATH" : "MEMORY_NOT_FOUND");
+                OperatingSystem.IsWindows() ? ErrorCode.InvalidPath : ErrorCode.MemoryNotFound);
         }
 
         // Superscript device suffixes are already excluded by the general letter/digit rule.
@@ -748,7 +748,7 @@ public sealed class MemoryFileStoreTests
         return RipgrepSearchService.SearchAsync(_store, _project, new(query, folder, null, new(), new(), new(Offset: offset, Limit: limit)), token).GetAwaiter().GetResult();
     }
 
-    private static void Refused(Action operation, string code, ErrorDetails? details = null)
+    private static void Refused(Action operation, ErrorCode code, ErrorDetails? details = null)
     {
         var exception = Assert.ThrowsExactly<MemoryFileException>(operation);
         Assert.AreEqual(code, exception.Code);

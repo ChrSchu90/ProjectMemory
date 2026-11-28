@@ -96,7 +96,7 @@ internal sealed class RipgrepSearchService : IDisposable
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new MemoryFileException("SEARCH_TIMEOUT", new("deadline", (long)_timeout.TotalMilliseconds, "milliseconds"));
+            throw new MemoryFileException(ErrorCode.SearchTimeout, new(ErrorReason.Deadline, (long)_timeout.TotalMilliseconds, ErrorUnit.Milliseconds));
         }
     }
 
@@ -138,22 +138,22 @@ internal sealed class RipgrepSearchService : IDisposable
             var versionExit = await new RipgrepProcess(_executable).RunAsync(directory, ["--no-config", "--version"], 10,
                 line => supported |= SupportsVersion(StrictUtf8.GetString(line.Span)), deadline.Token).ConfigureAwait(false);
             if (versionExit != 0 || !supported)
-                throw new MemoryFileException("SEARCH_UNAVAILABLE");
+                throw new MemoryFileException(ErrorCode.SearchUnavailable);
 
             var verified = false;
             var pcreExit = await new RipgrepProcess(_executable).RunAsync(directory, ["--no-config", "--pcre2-version"], 10,
                 line => verified |= StrictUtf8.GetString(line.Span).StartsWith("PCRE2 ", StringComparison.Ordinal), deadline.Token).ConfigureAwait(false);
             if (pcreExit != 0 || !verified)
-                throw new MemoryFileException("SEARCH_UNAVAILABLE");
+                throw new MemoryFileException(ErrorCode.SearchUnavailable);
         }
-        catch (MemoryFileException error) when (error.Code != "SEARCH_UNAVAILABLE")
+        catch (MemoryFileException error) when (error.Code != ErrorCode.SearchUnavailable)
         {
             // Startup capability failures should all produce the same actionable diagnostic.
-            throw new MemoryFileException("SEARCH_UNAVAILABLE");
+            throw new MemoryFileException(ErrorCode.SearchUnavailable);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new MemoryFileException("SEARCH_UNAVAILABLE");
+            throw new MemoryFileException(ErrorCode.SearchUnavailable);
         }
     }
 
@@ -194,11 +194,11 @@ internal sealed class RipgrepSearchService : IDisposable
             {
                 var info = new FileInfo(Path.Combine(directory, name));
                 if (info.LinkTarget is not null)
-                    throw new MemoryFileException("UNSAFE_PATH");
+                    throw new MemoryFileException(ErrorCode.UnsafePath);
                 if (info.Exists)
                 {
                     if (info.Length > MaxIgnoreFileBytes)
-                        throw new MemoryFileException("SCAN_LIMIT", new("ignore_file_bytes", MaxIgnoreFileBytes, "bytes"));
+                        throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.IgnoreFileBytes, MaxIgnoreFileBytes, ErrorUnit.Bytes));
                     ignores.Add("--ignore-file");
                     ignores.Add(name);
                 }

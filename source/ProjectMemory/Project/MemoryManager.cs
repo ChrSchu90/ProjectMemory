@@ -64,7 +64,7 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     internal Task<AdministrationResponse<T>> RunWriteAsync<T>(string context, string expectedProjectId, Func<Guid, T> operation, CancellationToken token) where T : class
     {
         if (!ProjectManager.ValidProjectId(expectedProjectId, out var id))
-            return Task.FromResult(AdministrationResponse<T>.Failure("INVALID_ARGUMENT"));
+            return Task.FromResult(AdministrationResponse<T>.Failure(ErrorCode.InvalidArgument));
         return RunCoreAsync(context, ProjectAccess.Write, id, projectId => Task.FromResult(operation(projectId)), token);
     }
 
@@ -93,9 +93,9 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
                 return AdministrationResponse<T>.Failure(current.Error!.Code);
             // The expected UUID is a precondition, never an alternative routing target.
             if (expectedProjectId.HasValue && current.Data!.ProjectId != expectedProjectId.Value)
-                return AdministrationResponse<T>.Failure("PROJECT_MISMATCH");
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectMismatch);
             if (current.Data!.ProjectId != id)
-                return AdministrationResponse<T>.Failure("CONFLICT");
+                return AdministrationResponse<T>.Failure(ErrorCode.Conflict);
             token.ThrowIfCancellationRequested();
             return AdministrationResponse<T>.Success(await operation(id).ConfigureAwait(false));
         }, token).ConfigureAwait(false);

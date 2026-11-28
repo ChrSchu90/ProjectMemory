@@ -34,7 +34,13 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerOptions.Default)
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters =
+        {
+            new JsonStringEnumConverter<ErrorCode>(allowIntegerValues: false),
+            new JsonStringEnumConverter<ErrorReason>(allowIntegerValues: false),
+            new JsonStringEnumConverter<ErrorUnit>(allowIntegerValues: false)
+        }
     };
 
     #endregion
@@ -252,10 +258,10 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
                 foreach (var argument in arguments)
                 {
                     if (!properties.TryGetProperty(argument.Key, out var property))
-                        return Encode(AdministrationResponse<object>.Failure("INVALID_ARGUMENT"));
+                        return Encode(AdministrationResponse<object>.Failure(ErrorCode.InvalidArgument));
 
                     if (!IsValidArgument(property, argument.Value))
-                        return Encode(AdministrationResponse<object>.Failure(argument.Key == "context_id" ? "INVALID_CONTEXT" : "INVALID_ARGUMENT"));
+                        return Encode(AdministrationResponse<object>.Failure(argument.Key == "context_id" ? ErrorCode.InvalidContext : ErrorCode.InvalidArgument));
                 }
             }
 
@@ -265,7 +271,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
                 {
                     var name = field.GetString()!;
                     if (arguments is null || !arguments.ContainsKey(name))
-                        return Encode(AdministrationResponse<object>.Failure(name == "context_id" ? "INVALID_CONTEXT" : "INVALID_ARGUMENT"));
+                        return Encode(AdministrationResponse<object>.Failure(name == "context_id" ? ErrorCode.InvalidContext : ErrorCode.InvalidArgument));
                 }
             }
 
@@ -292,7 +298,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
         catch (Exception exception) when (exception is SqliteException or DbUpdateException or IOException or UnauthorizedAccessException)
         {
             logger.LogError("Storage operation failed ({ErrorType}).", exception.GetType().Name);
-            return Encode(AdministrationResponse<TData>.Failure("STORAGE_UNAVAILABLE"));
+            return Encode(AdministrationResponse<TData>.Failure(ErrorCode.StorageUnavailable));
         }
     }
 

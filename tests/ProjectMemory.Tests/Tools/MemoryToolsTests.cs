@@ -16,6 +16,7 @@ using ProjectMemory.MemoryFiles;
 using ProjectMemory.Project;
 using ProjectMemory.Routing;
 using ProjectMemory.Tests.Hosting;
+using ProjectMemory.Tools;
 
 /// <summary>
 /// Exercises the complete memory contract against isolated HTTP hosts, SQLite and real directories.
@@ -885,7 +886,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             }
 
             var failure = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => Fixture.StartAsync(root: root, ownsRoot: false));
-            Assert.AreEqual("UNSAFE_PATH", failure.Code);
+            Assert.AreEqual(ErrorCode.UnsafePath, failure.Code);
             Assert.AreEqual("doomed", await File.ReadAllTextAsync(Path.Combine(root, "projects", id, Note)));
             Assert.AreEqual(1L, Scalar(root, "SELECT COUNT(*) FROM ProjectRoutings WHERE DeletionPending=1"));
             Assert.AreEqual(2L, Scalar(root, "SELECT COUNT(*) FROM ContextBindings"));
@@ -966,7 +967,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             }
 
             var failure = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => Fixture.StartAsync(root: root, ownsRoot: false));
-            Assert.AreEqual("UNSAFE_PATH", failure.Code);
+            Assert.AreEqual(ErrorCode.UnsafePath, failure.Code);
             Assert.AreEqual(1L, Scalar(root, "SELECT COUNT(*) FROM ProjectRoutings WHERE DeletionPending=1 AND Status='Archived'"));
             Assert.AreEqual(1L, Scalar(root, "SELECT COUNT(*) FROM ContextBindings"));
             Assert.AreEqual("preserve", await File.ReadAllTextAsync(outside));

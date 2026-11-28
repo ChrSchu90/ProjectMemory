@@ -41,7 +41,7 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     public async Task<AdministrationResponse<ProjectResult>> CreateProjectAsync(string? name, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name.Any(char.IsControl))
-            return AdministrationResponse<ProjectResult>.Failure("INVALID_ARGUMENT");
+            return AdministrationResponse<ProjectResult>.Failure(ErrorCode.InvalidArgument);
         try
         {
             var project = await registry.CreateAsync(Guid.NewGuid(), name, ProjectStatus.Active, cancellationToken).ConfigureAwait(false);
@@ -49,7 +49,7 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
         }
         catch (ProjectRegistryConflictException)
         {
-            return AdministrationResponse<ProjectResult>.Failure("ALREADY_EXISTS");
+            return AdministrationResponse<ProjectResult>.Failure(ErrorCode.AlreadyExists);
         }
     }
 
@@ -63,7 +63,7 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     public async Task<AdministrationResponse<ProjectListResult>> ListProjectsAsync(int offset = 0, int limit = 50, CancellationToken cancellationToken = default)
     {
         if (!ValidPage(offset, limit))
-            return AdministrationResponse<ProjectListResult>.Failure("INVALID_ARGUMENT");
+            return AdministrationResponse<ProjectListResult>.Failure(ErrorCode.InvalidArgument);
         var rows = await registry.ListProjectsPageAsync(offset, limit + 1, cancellationToken).ConfigureAwait(false);
         return AdministrationResponse<ProjectListResult>.Success(new ProjectListResult(rows.Take(limit).Select(Describe).ToArray(), offset, limit, rows.Count > limit));
     }
@@ -79,14 +79,14 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     public async Task<AdministrationResponse<ContextBindingListResult>> ListBindingsAsync(string? projectId = null, int offset = 0, int limit = 50, CancellationToken cancellationToken = default)
     {
         if (!ValidPage(offset, limit))
-            return AdministrationResponse<ContextBindingListResult>.Failure("INVALID_ARGUMENT");
+            return AdministrationResponse<ContextBindingListResult>.Failure(ErrorCode.InvalidArgument);
         Guid? selected = null;
         if (projectId is not null)
         {
             if (!ValidProjectId(projectId, out var id))
-                return AdministrationResponse<ContextBindingListResult>.Failure("INVALID_ARGUMENT");
+                return AdministrationResponse<ContextBindingListResult>.Failure(ErrorCode.InvalidArgument);
             if (await registry.FindByMemoryProjectIdAsync(id, cancellationToken).ConfigureAwait(false) is null)
-                return AdministrationResponse<ContextBindingListResult>.Failure("PROJECT_NOT_FOUND");
+                return AdministrationResponse<ContextBindingListResult>.Failure(ErrorCode.ProjectNotFound);
             selected = id;
         }
 
@@ -104,7 +104,7 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     public async Task<AdministrationResponse<ProjectStatusResult>> SetProjectStatusAsync(string? projectId, ProjectStatus status, CancellationToken cancellationToken = default)
     {
         if (!ValidProjectId(projectId, out var id))
-            return AdministrationResponse<ProjectStatusResult>.Failure("INVALID_ARGUMENT");
+            return AdministrationResponse<ProjectStatusResult>.Failure(ErrorCode.InvalidArgument);
         var change = await locks.RunAsync(id, ProjectAccess.Write, () => registry.SetProjectStatusAsync(id, status, cancellationToken), cancellationToken).ConfigureAwait(false);
         return change.Error is { } error ? Failure<ProjectStatusResult>(error) : AdministrationResponse<ProjectStatusResult>.Success(new ProjectStatusResult(Describe(change.Value!), change.Changed));
     }
@@ -119,9 +119,9 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     public async Task<AdministrationResponse<ContextBindingResult>> BindAsync(string? context, string? projectId, CancellationToken cancellationToken = default)
     {
         if (!ContextId.TryParse(context, out var contextId))
-            return AdministrationResponse<ContextBindingResult>.Failure("INVALID_CONTEXT");
+            return AdministrationResponse<ContextBindingResult>.Failure(ErrorCode.InvalidContext);
         if (!ValidProjectId(projectId, out var id))
-            return AdministrationResponse<ContextBindingResult>.Failure("INVALID_ARGUMENT");
+            return AdministrationResponse<ContextBindingResult>.Failure(ErrorCode.InvalidArgument);
         var change = await locks.RunAsync(id, ProjectAccess.Write, () => registry.BindAsync(contextId, id, cancellationToken), cancellationToken).ConfigureAwait(false);
         return change.Error is { } error ? Failure<ContextBindingResult>(error) : AdministrationResponse<ContextBindingResult>.Success(new ContextBindingResult(contextId.ToString(), id, change.Changed));
     }
@@ -135,20 +135,20 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     public async Task<AdministrationResponse<ContextUnbindingResult>> UnbindAsync(string? context, CancellationToken cancellationToken = default)
     {
         if (!ContextId.TryParse(context, out var contextId))
-            return AdministrationResponse<ContextUnbindingResult>.Failure("INVALID_CONTEXT");
+            return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.InvalidContext);
         var binding = await registry.FindBindingAsync(contextId, cancellationToken).ConfigureAwait(false);
         if (binding is null)
-            return AdministrationResponse<ContextUnbindingResult>.Failure("CONTEXT_UNBOUND");
+            return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.ContextUnbound);
         return await locks.RunAsync(binding.MemoryProjectId, ProjectAccess.Write, async () =>
         {
             var current = await registry.FindBindingAsync(contextId, cancellationToken).ConfigureAwait(false);
             if (current?.MemoryProjectId != binding.MemoryProjectId)
-                return AdministrationResponse<ContextUnbindingResult>.Failure("CONTEXT_UNBOUND");
+                return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.ContextUnbound);
 
             // With the owner rechecked under its exclusive lease, the remaining
             // delete predicate is the durable deletion block.
             if (!await registry.TryRemoveBindingAsync(contextId, cancellationToken).ConfigureAwait(false))
-                return AdministrationResponse<ContextUnbindingResult>.Failure("PROJECT_BLOCKED");
+                return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.ProjectBlocked);
             return AdministrationResponse<ContextUnbindingResult>.Success(new ContextUnbindingResult(contextId.ToString(), true));
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -162,14 +162,14 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     public async Task<AdministrationResponse<ContextResolutionResult>> ResolveAsync(string? context, CancellationToken cancellationToken = default)
     {
         if (!ContextId.TryParse(context, out var contextId))
-            return AdministrationResponse<ContextResolutionResult>.Failure("INVALID_CONTEXT");
+            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.InvalidContext);
         var route = await registry.FindRouteAsync(contextId, cancellationToken).ConfigureAwait(false);
         if (route is null)
-            return AdministrationResponse<ContextResolutionResult>.Failure("CONTEXT_UNBOUND");
+            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.ContextUnbound);
         if (route.ProjectRoutingStatus != ProjectStatus.Active)
-            return AdministrationResponse<ContextResolutionResult>.Failure("PROJECT_ARCHIVED");
+            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.ProjectArchived);
         if (route.BindingStatus != Status.Active)
-            return AdministrationResponse<ContextResolutionResult>.Failure("CONTEXT_UNBOUND");
+            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.ContextUnbound);
 
         return AdministrationResponse<ContextResolutionResult>.Success(new ContextResolutionResult(contextId.ToString(), route.MemoryProjectId, route.MemoryProjectName));
     }
@@ -192,10 +192,10 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
 
     private static AdministrationResponse<TData> Failure<TData>(RegistryError error) where TData : class => AdministrationResponse<TData>.Failure(error switch
     {
-        RegistryError.ProjectNotFound => "PROJECT_NOT_FOUND",
-        RegistryError.ProjectBlocked => "PROJECT_BLOCKED",
-        RegistryError.ProjectArchived => "PROJECT_ARCHIVED",
-        RegistryError.Conflict => "CONFLICT",
+        RegistryError.ProjectNotFound => ErrorCode.ProjectNotFound,
+        RegistryError.ProjectBlocked => ErrorCode.ProjectBlocked,
+        RegistryError.ProjectArchived => ErrorCode.ProjectArchived,
+        RegistryError.Conflict => ErrorCode.Conflict,
         _ => throw new ArgumentOutOfRangeException(nameof(error), error, null)
     });
 

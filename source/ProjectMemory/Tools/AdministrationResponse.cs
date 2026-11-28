@@ -44,34 +44,7 @@ internal sealed record AdministrationResponse<TData>(string ContractVersion, boo
     /// <param name="code">The stable administration error code used to select a safe message.</param>
     /// <param name="details">Safe structured budget diagnostics, or null if not applicable.</param>
     /// <returns>An unsuccessful response containing the error code, message and optional details, with no data payload.</returns>
-    public static AdministrationResponse<TData> Failure(string code, ErrorDetails? details = null) => new(CurrentContractVersion, false, null, new(code, code switch
-    {
-        "INVALID_CONTEXT" => "Supply an exact git:, chat: or local: context with 1-255 visible ASCII suffix characters.",
-        "INVALID_ARGUMENT" => "Arguments do not match the tool contract.",
-        "CONTEXT_UNBOUND" => "The exact context has no active binding.",
-        "PROJECT_NOT_FOUND" => "The selected project does not exist.",
-        "PROJECT_MISMATCH" => "The context no longer selects the expected project. Stop the mutation and verify the intended target.",
-        "PROJECT_ARCHIVED" => "The selected project is archived.",
-        "ALREADY_EXISTS" => "The selected name already exists.",
-        "CONFLICT" => "The operation conflicts with the current state.",
-        "STORAGE_UNAVAILABLE" => "Storage is unavailable.",
-        "PROJECT_BLOCKED" => "Project deletion is pending.",
-        "RECOVERY_REQUIRED" => "The project remains blocked. Inspect its deletion state and retry.",
-        "INVALID_PATH" => "Supply an exact, valid relative Markdown path.",
-        "UNSAFE_PATH" => "The storage entry cannot be accessed safely.",
-        "MEMORY_NOT_FOUND" => "The selected memory does not exist.",
-        "CONTENT_TOO_LARGE" => "Memory content exceeds the byte limit.",
-        "INVALID_CONTENT" => "Memory content must not contain NUL (U+0000) characters.",
-        "INVALID_ENCODING" => "Memory content must be valid UTF-8 text.",
-        "SEARCH_IO" => "Search process communication failed.",
-        "SEARCH_PROTOCOL" => "Search returned invalid data.",
-        "SEARCH_TIMEOUT" => "Search exceeded its deadline. Narrow the selection.",
-        "SEARCH_FAILED" => "Search could not complete.",
-        "SEARCH_UNAVAILABLE" => "The search executable is unavailable.",
-        "INVALID_PATTERN" => "Invalid search pattern or glob.",
-        "SCAN_LIMIT" => "Scan limit reached. Narrow the selection or adjust the search options.",
-        _ => "The operation could not be completed."
-    }, details));
+    public static AdministrationResponse<TData> Failure(ErrorCode code, ErrorDetails? details = null) => new(CurrentContractVersion, false, null, AdministrationError.Create(code, details));
 
     #endregion
 

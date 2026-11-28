@@ -237,7 +237,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         using var search = new RipgrepSearchService(host.Services.GetRequiredService<MemoryManager>(),
             host.Services.GetRequiredService<MemoryFileStore>(), "dotnet", TimeSpan.FromSeconds(10));
         var failure = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => search.VerifyBinaryAsync(default));
-        Assert.AreEqual("SEARCH_UNAVAILABLE", failure.Code);
+        Assert.AreEqual(ErrorCode.SearchUnavailable, failure.Code);
     }
 
     /// <summary>Verifies bounded process and protocol failures, including invalid binary path and excess pipe data.</summary>
@@ -248,7 +248,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         var root = Fixture.CreateRoot();
         try
         {
-            async Task Fails(string executable, string[] args, string code, ErrorDetails? details = null)
+            async Task Fails(string executable, string[] args, ErrorCode code, ErrorDetails? details = null)
             {
                 var error = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => new RipgrepProcess(executable)
                     .RunAsync(root, args, 10, _ => { }, default));
@@ -256,15 +256,15 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
                 Assert.AreEqual(details, error.Details);
             }
 
-            await Fails(Path.Combine(root, "missing"), [], "SEARCH_UNAVAILABLE");
+            await Fails(Path.Combine(root, "missing"), [], ErrorCode.SearchUnavailable);
             if (OperatingSystem.IsLinux())
             {
-                await Fails("/bin/sh", ["-c", "exit 2"], "SEARCH_FAILED");
-                await Fails("/bin/sh", ["-c", "head -c 300000 /dev/zero"], "SCAN_LIMIT", new("record_bytes", 256 * 1024, "bytes"));
-                await Fails("/bin/sh", ["-c", "head -c 50000 /dev/zero >&2"], "SCAN_LIMIT", new("stderr_bytes", 32 * 1024, "bytes"));
-                await Fails("/bin/sh", ["-c", "yes x | head -n 21000"], "SCAN_LIMIT", new("records", 20000, "records"));
-                await Fails("/bin/sh", ["-c", "awk 'BEGIN { for (i=0;i<5000;i++) printf \"%01024d\\n\", i }'"], "SCAN_LIMIT", new("stdout_bytes", 4 * 1024 * 1024, "bytes"));
-                await Fails("/bin/sh", ["-c", "printf unfinished"], "SEARCH_PROTOCOL");
+                await Fails("/bin/sh", ["-c", "exit 2"], ErrorCode.SearchFailed);
+                await Fails("/bin/sh", ["-c", "head -c 300000 /dev/zero"], ErrorCode.ScanLimit, new(ErrorReason.RecordBytes, 256 * 1024, ErrorUnit.Bytes));
+                await Fails("/bin/sh", ["-c", "head -c 50000 /dev/zero >&2"], ErrorCode.ScanLimit, new(ErrorReason.StderrBytes, 32 * 1024, ErrorUnit.Bytes));
+                await Fails("/bin/sh", ["-c", "yes x | head -n 21000"], ErrorCode.ScanLimit, new(ErrorReason.Records, 20000, ErrorUnit.Records));
+                await Fails("/bin/sh", ["-c", "awk 'BEGIN { for (i=0;i<5000;i++) printf \"%01024d\\n\", i }'"], ErrorCode.ScanLimit, new(ErrorReason.StdoutBytes, 4 * 1024 * 1024, ErrorUnit.Bytes));
+                await Fails("/bin/sh", ["-c", "printf unfinished"], ErrorCode.SearchProtocol);
             }
 
             var results = new RipgrepResults(Guid.NewGuid(), new("a", "", null, new(), new(), new()));
@@ -273,7 +273,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             {
                 var batch = results.BeginBatch(["a.md"]);
                 var error = Assert.ThrowsExactly<MemoryFileException>(() => batch.Accept(Encoding.UTF8.GetBytes(bad)));
-                Assert.AreEqual("SEARCH_PROTOCOL", error.Code);
+                Assert.AreEqual(ErrorCode.SearchProtocol, error.Code);
             }
 
             var valid = results.BeginBatch(["a.md"]);
@@ -310,8 +310,8 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             }
         });
         var error = Assert.ThrowsExactly<MemoryFileException>(() => batch.Accept(record));
-        Assert.AreEqual("SCAN_LIMIT", error.Code);
-        Assert.AreEqual(new ErrorDetails("context_lines", 20000, "lines"), error.Details);
+        Assert.AreEqual(ErrorCode.ScanLimit, error.Code);
+        Assert.AreEqual(new ErrorDetails(ErrorReason.ContextLines, 20000, ErrorUnit.Lines), error.Details);
     }
 
     /// <summary>
@@ -434,8 +434,8 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
 
             using var shortSearch = new RipgrepSearchService(manager, files, executable, TimeSpan.FromMilliseconds(800));
             var timed = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => shortSearch.RunAsync(Context, query, default));
-            Assert.AreEqual("SEARCH_TIMEOUT", timed.Code);
-            Assert.AreEqual(new ErrorDetails("deadline", 800, "milliseconds"), timed.Details);
+            Assert.AreEqual(ErrorCode.SearchTimeout, timed.Code);
+            Assert.AreEqual(new ErrorDetails(ErrorReason.Deadline, 800, ErrorUnit.Milliseconds), timed.Details);
             Assert.HasCount(5, Directory.GetFiles(temp, "*.ready"));
             foreach (var marker in Directory.GetFiles(temp, "*.ready"))
             {

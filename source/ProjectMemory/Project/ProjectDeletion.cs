@@ -52,7 +52,7 @@ internal sealed class ProjectDeletion(IDbContextFactory<ProjectMemoryDbContext> 
     internal Task<AdministrationResponse<ProjectDeletedResult>> DeleteAsync(string projectId, CancellationToken token)
     {
         if (!ProjectManager.ValidProjectId(projectId, out var id))
-            return Task.FromResult(AdministrationResponse<ProjectDeletedResult>.Failure("INVALID_ARGUMENT"));
+            return Task.FromResult(AdministrationResponse<ProjectDeletedResult>.Failure(ErrorCode.InvalidArgument));
         return locks.RunAsync(id, ProjectAccess.Write, () => DeleteLockedAsync(id, token), token);
     }
 
@@ -68,7 +68,7 @@ internal sealed class ProjectDeletion(IDbContextFactory<ProjectMemoryDbContext> 
         var ids = await db.RoutingProjects.Where(row => row.DeletionPending)
             .Select(row => row.MemoryProjectId).ToListAsync(token).ConfigureAwait(false);
         if (!inventory.Quarantine.IsSubsetOf(ids))
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
 
         // Verify every discovered owner before replaying even the first intent.
         // Projects without a tree are valid until the first memory is created.
@@ -76,7 +76,7 @@ internal sealed class ProjectDeletion(IDbContextFactory<ProjectMemoryDbContext> 
         {
             var known = await db.RoutingProjects.CountAsync(row => batch.Contains(row.MemoryProjectId), token).ConfigureAwait(false);
             if (known != batch.Length)
-                throw new MemoryFileException("UNSAFE_PATH");
+                throw new MemoryFileException(ErrorCode.UnsafePath);
         }
 
         foreach (var id in ids)
@@ -99,7 +99,7 @@ internal sealed class ProjectDeletion(IDbContextFactory<ProjectMemoryDbContext> 
             .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Status, ProjectStatus.Archived)
                 .SetProperty(row => row.DeletionPending, true), token).ConfigureAwait(false);
         if (blocked == 0)
-            return AdministrationResponse<ProjectDeletedResult>.Failure("PROJECT_NOT_FOUND");
+            return AdministrationResponse<ProjectDeletedResult>.Failure(ErrorCode.ProjectNotFound);
         try
         {
             checkpoint?.Invoke(LifecycleCheckpoint.IntentCommitted);
@@ -114,7 +114,7 @@ internal sealed class ProjectDeletion(IDbContextFactory<ProjectMemoryDbContext> 
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
         {
             logger.LogWarning("Project {ProjectId} requires deletion recovery ({ErrorType}).", id, ex.GetType().Name);
-            return AdministrationResponse<ProjectDeletedResult>.Failure("RECOVERY_REQUIRED");
+            return AdministrationResponse<ProjectDeletedResult>.Failure(ErrorCode.RecoveryRequired);
         }
     }
 

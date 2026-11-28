@@ -2,11 +2,13 @@ namespace ProjectMemory.Tests.Project;
 
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Project;
 using ProjectMemory.Routing;
+using ProjectMemory.Tools;
 
 /// <summary>
 /// Verifies exact, fail-closed context resolution through <see cref="ProjectManager"/>.
@@ -46,7 +48,7 @@ public sealed class ProjectManagerResolutionTests
         var result = await manager.ResolveAsync(TestContext);
 
         Assert.IsFalse(result.Ok);
-        Assert.AreEqual("CONTEXT_UNBOUND", result.Error!.Code);
+        Assert.AreEqual(ErrorCode.ContextUnbound, result.Error!.Code);
         Assert.IsNull(result.Data);
     }
 
@@ -62,7 +64,7 @@ public sealed class ProjectManagerResolutionTests
         var result = await manager.ResolveAsync("git:");
 
         Assert.IsFalse(result.Ok);
-        Assert.AreEqual("INVALID_CONTEXT", result.Error!.Code);
+        Assert.AreEqual(ErrorCode.InvalidContext, result.Error!.Code);
     }
 
     /// <summary>
@@ -77,7 +79,7 @@ public sealed class ProjectManagerResolutionTests
         var result = await manager.ResolveAsync(TestContext);
 
         Assert.IsFalse(result.Ok);
-        Assert.AreEqual("PROJECT_ARCHIVED", result.Error!.Code);
+        Assert.AreEqual(ErrorCode.ProjectArchived, result.Error!.Code);
         Assert.IsNull(result.Data);
     }
 
@@ -93,7 +95,7 @@ public sealed class ProjectManagerResolutionTests
         var result = await manager.ResolveAsync(TestContext);
 
         Assert.IsFalse(result.Ok);
-        Assert.AreEqual("CONTEXT_UNBOUND", result.Error!.Code);
+        Assert.AreEqual(ErrorCode.ContextUnbound, result.Error!.Code);
         Assert.IsNull(result.Data);
     }
 
@@ -145,7 +147,7 @@ public sealed class ProjectManagerResolutionTests
 
         var result = await manager.ResolveAsync(TestContext);
 
-        Assert.AreEqual("PROJECT_ARCHIVED", result.Error!.Code);
+        Assert.AreEqual(ErrorCode.ProjectArchived, result.Error!.Code);
     }
 
     /// <summary>
@@ -159,7 +161,7 @@ public sealed class ProjectManagerResolutionTests
 
         var result = await manager.ResolveAsync(TestContext);
 
-        Assert.AreEqual("CONTEXT_UNBOUND", result.Error!.Code);
+        Assert.AreEqual(ErrorCode.ContextUnbound, result.Error!.Code);
     }
 
     /// <summary>
@@ -180,7 +182,7 @@ public sealed class ProjectManagerResolutionTests
         var result = await manager.BindAsync(TestContext, Guid.NewGuid().ToString("D"));
 
         Assert.IsFalse(result.Ok);
-        Assert.AreEqual(expectedCode, result.Error!.Code);
+        Assert.AreEqual(expectedCode, JsonSerializer.SerializeToElement(result.Error!, AdministrationTools.SerializerOptions).GetProperty("code").GetString());
     }
 
     /// <summary>

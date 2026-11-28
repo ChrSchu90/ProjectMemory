@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using ProjectMemory.Hosting;
 using ProjectMemory.MemoryFiles;
 using ProjectMemory.Search;
+using ProjectMemory.Tools;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -39,7 +40,7 @@ catch (OptionsValidationException exception)
     Log.Fatal("Server configuration is invalid: {ValidationErrors}", string.Join(" ", exception.Failures));
     return 1;
 }
-catch (MemoryFileException exception) when (exception.Code == "SEARCH_UNAVAILABLE")
+catch (MemoryFileException exception) when (exception.Code == ErrorCode.SearchUnavailable)
 {
     Log.Fatal("Search startup validation failed: cannot execute or validate rg. Install ripgrep v{Version} or newer with PCRE2 and ensure rg is on PATH.", RipgrepSearchService.MinimumRipgrepVersion);
     return 1;

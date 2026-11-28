@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Text.Json.Nodes;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Tools;
 
 /// <summary>Optional pattern controls shared by the query and all alternatives.</summary>
 /// <param name="Syntax">Pattern syntax.</param>
@@ -158,7 +159,7 @@ internal sealed record SearchRequest(string Query, string Folder, string? File, 
             || Output.View is not ("lines" or "counts" or "files") || Output.Before is < 0 or > MaximumContextLines || Output.After is < 0 or > MaximumContextLines
             || (Output.View != "lines" && (Output.Before != 0 || Output.After != 0))
             || Output.Offset is < 0 or > MaximumOffset || Output.Limit is < 1 or > MaximumPageLimit || Output.MaxHitsPerFile is < 1 or > MaximumHitsPerFile)
-            throw new MemoryFileException("INVALID_ARGUMENT");
+            throw new MemoryFileException(ErrorCode.InvalidArgument);
     }
 
     #endregion

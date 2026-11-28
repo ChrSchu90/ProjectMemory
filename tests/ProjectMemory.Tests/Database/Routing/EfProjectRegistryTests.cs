@@ -14,6 +14,7 @@ using ProjectMemory.Database;
 using ProjectMemory.Project;
 using ProjectMemory.Routing;
 using ProjectMemory.Tests.Database;
+using ProjectMemory.Tools;
 
 /// <summary>
 /// Tests for <see cref="EfProjectRegistry"/>
@@ -621,7 +622,7 @@ public sealed class EfProjectRegistryTests
         Assert.AreEqual(projectId, (await projects.ResolveAsync(context)).Data!.ProjectId);
 
         Assert.IsTrue((await registry.SetProjectStatusAsync(projectId, ProjectStatus.Archived)).Changed);
-        Assert.AreEqual("PROJECT_ARCHIVED", (await projects.ResolveAsync(context)).Error!.Code);
+        Assert.AreEqual(ErrorCode.ProjectArchived, (await projects.ResolveAsync(context)).Error!.Code);
         Assert.IsTrue((await registry.SetProjectStatusAsync(projectId, ProjectStatus.Active)).Changed);
         Assert.AreEqual(projectId, (await projects.ResolveAsync(context)).Data!.ProjectId);
 
@@ -631,7 +632,7 @@ public sealed class EfProjectRegistryTests
             await dbContext.ContextBindings.ExecuteUpdateAsync(update => update.SetProperty(binding => binding.Status, Status.Inactive));
         }
 
-        Assert.AreEqual("CONTEXT_UNBOUND", (await projects.ResolveAsync(context)).Error!.Code);
+        Assert.AreEqual(ErrorCode.ContextUnbound, (await projects.ResolveAsync(context)).Error!.Code);
         Assert.IsTrue(ContextId.TryParse(context, out var contextId));
         Assert.AreEqual(RegistryError.Conflict, (await registry.BindAsync(contextId!, projectId)).Error);
     }
@@ -740,7 +741,7 @@ public sealed class EfProjectRegistryTests
         Assert.AreEqual(projectId, (await projects.ResolveAsync(context)).Data!.ProjectId);
 
         Assert.IsTrue(await registry.TryRemoveBindingAsync(contextId!));
-        Assert.AreEqual("CONTEXT_UNBOUND", (await projects.ResolveAsync(context)).Error!.Code);
+        Assert.AreEqual(ErrorCode.ContextUnbound, (await projects.ResolveAsync(context)).Error!.Code);
 
         Assert.IsTrue((await registry.BindAsync(contextId!, projectId)).Changed);
         var rebound = await projects.ResolveAsync(context);
@@ -770,7 +771,7 @@ public sealed class EfProjectRegistryTests
         var projects = fixture.Services.GetRequiredService<ProjectManager>();
         Assert.AreEqual(a.MemoryProjectId, (await projects.ResolveAsync(upper)).Data!.ProjectId);
         Assert.AreEqual(b.MemoryProjectId, (await projects.ResolveAsync(lower)).Data!.ProjectId);
-        Assert.AreEqual("CONTEXT_UNBOUND", (await projects.ResolveAsync(upper + "X")).Error!.Code);
+        Assert.AreEqual(ErrorCode.ContextUnbound, (await projects.ResolveAsync(upper + "X")).Error!.Code);
         Assert.HasCount(2, await fixture.Registry.ListProjectsPageAsync(0, 10));
         Assert.HasCount(2, await fixture.Registry.ListBindingsPageAsync(null, 0, 10));
     }
@@ -828,7 +829,7 @@ public sealed class EfProjectRegistryTests
         var projects = fixture.Services.GetRequiredService<ProjectManager>();
         var archivedResolution = await projects.ResolveAsync("chat:Race");
         Assert.IsFalse(archivedResolution.Ok);
-        Assert.AreEqual(result.Error is null ? "PROJECT_ARCHIVED" : "CONTEXT_UNBOUND", archivedResolution.Error!.Code);
+        Assert.AreEqual(result.Error is null ? ErrorCode.ProjectArchived : ErrorCode.ContextUnbound, archivedResolution.Error!.Code);
         Assert.AreEqual(b.MemoryProjectId, (await projects.ResolveAsync("chat:Other")).Data!.ProjectId);
         await fixture.Registry.SetProjectStatusAsync(a.MemoryProjectId, ProjectStatus.Active);
         var resolution = await projects.ResolveAsync("chat:Race");
@@ -836,7 +837,7 @@ public sealed class EfProjectRegistryTests
         if (resolution.Ok)
             Assert.AreEqual(a.MemoryProjectId, resolution.Data!.ProjectId);
         else
-            Assert.AreEqual("CONTEXT_UNBOUND", resolution.Error!.Code);
+            Assert.AreEqual(ErrorCode.ContextUnbound, resolution.Error!.Code);
     }
 
     /// <summary>

@@ -82,7 +82,7 @@ internal sealed class RipgrepProcess(string executable)
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
-            throw new MemoryFileException("SEARCH_UNAVAILABLE");
+            throw new MemoryFileException(ErrorCode.SearchUnavailable);
         }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -107,26 +107,26 @@ internal sealed class RipgrepProcess(string executable)
                     if (!stdout)
                     {
                         if (errors.Length + count > MaxStderr)
-                            throw new MemoryFileException("SCAN_LIMIT", new("stderr_bytes", MaxStderr, "bytes"));
+                            throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.StderrBytes, MaxStderr, ErrorUnit.Bytes));
                         errors.Write(buffer, 0, count);
                         continue;
                     }
 
                     _bytes += count;
                     if (_bytes > MaxStdout)
-                        throw new MemoryFileException("SCAN_LIMIT", new("stdout_bytes", MaxStdout, "bytes"));
+                        throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.StdoutBytes, MaxStdout, ErrorUnit.Bytes));
                     for (var offset = 0; offset < count;)
                     {
                         var end = Array.IndexOf(buffer, delimiter, offset, count - offset);
                         var size = (end < 0 ? count : end) - offset;
                         if (line.Length + size > MaxEventBytes)
-                            throw new MemoryFileException("SCAN_LIMIT", new("record_bytes", MaxEventBytes, "bytes"));
+                            throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.RecordBytes, MaxEventBytes, ErrorUnit.Bytes));
                         line.Write(buffer, offset, size);
                         offset += size;
                         if (end >= 0)
                         {
                             if (++_events > MaxRecords)
-                                throw new MemoryFileException("SCAN_LIMIT", new("records", MaxRecords, "records"));
+                                throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.Records, MaxRecords, ErrorUnit.Records));
                             record(line.GetBuffer().AsMemory(0, (int)line.Length));
                             line.SetLength(0);
                             offset++;
@@ -135,7 +135,7 @@ internal sealed class RipgrepProcess(string executable)
                 }
 
                 if (line.Length != 0)
-                    throw new MemoryFileException("SEARCH_PROTOCOL");
+                    throw new MemoryFileException(ErrorCode.SearchProtocol);
             }
             catch
             {
@@ -167,12 +167,12 @@ internal sealed class RipgrepProcess(string executable)
             if (diagnostic.Contains("regex parse error", StringComparison.OrdinalIgnoreCase)
                 || diagnostic.Contains("PCRE2: error compiling pattern", StringComparison.OrdinalIgnoreCase)
                 || diagnostic.Contains("error parsing glob", StringComparison.OrdinalIgnoreCase))
-                throw new MemoryFileException("INVALID_PATTERN");
-            throw new MemoryFileException("SEARCH_FAILED");
+                throw new MemoryFileException(ErrorCode.InvalidPattern);
+            throw new MemoryFileException(ErrorCode.SearchFailed);
         }
         catch (IOException ex) when (ex is not MemoryFileException)
         {
-            throw new MemoryFileException("SEARCH_IO");
+            throw new MemoryFileException(ErrorCode.SearchIo);
         }
         finally
         {

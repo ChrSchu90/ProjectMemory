@@ -16,6 +16,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Database;
 using ProjectMemory.Hosting;
 using ProjectMemory.Search;
+using ProjectMemory.Tools;
 using Serilog.Core;
 using Serilog.Events;
 
@@ -193,7 +194,7 @@ public sealed class ServerHostTests : ServerHostTestBase
         using var client = fixture.CreateClient();
         foreach (var method in new[] { HttpMethod.Get, HttpMethod.Post, HttpMethod.Delete })
         {
-            foreach (var header in new string?[] { null, "Bearer wrong", "Basic isolated-test-token", "Bearer", "Bearer isolated-test-token, Bearer isolated-test-token" })
+            foreach (var header in new[] { null, "Bearer wrong", "Basic isolated-test-token", "Bearer", "Bearer isolated-test-token, Bearer isolated-test-token" })
             {
                 using var request = new HttpRequestMessage(method, "/mcp");
                 if (header is not null)
@@ -406,6 +407,19 @@ public sealed class ServerHostTests : ServerHostTestBase
 
     #region Private Methods
 
+    private static void AssertStringEnumSchema<TEnum>(JsonElement schema) where TEnum : struct, Enum
+    {
+        // The .NET schema exporter may express the string type through enum values alone.
+        if (schema.TryGetProperty("type", out var type))
+        {
+            Assert.AreEqual("string", type.GetString());
+        }
+
+        var options = AdministrationTools.SerializerOptions;
+        var expected = Enum.GetValues<TEnum>().Select(value => JsonSerializer.SerializeToElement(value, options).GetString()).ToArray();
+        CollectionAssert.AreEquivalent(expected, schema.GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray());
+    }
+
     private static void AssertToolDiscovery(JsonElement tools)
     {
         CollectionAssert.AreEquivalent(new[] { "list_projects", "create_project", "archive_project", "reactivate_project", "resolve_context", "list_context_bindings", "bind_context", "unbind_context", "create_memory", "read_memory", "update_memory", "delete_memory", "delete_project", "list_memories", "search_memories" }, tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray());
@@ -442,13 +456,14 @@ public sealed class ServerHostTests : ServerHostTestBase
             Assert.IsFalse(error.GetProperty("additionalProperties").GetBoolean());
             CollectionAssert.AreEquivalent(new[] { "code", "message", "details" }, error.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
             CollectionAssert.AreEquivalent(new[] { "code", "message", "details" }, error.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+            AssertStringEnumSchema<ErrorCode>(error.GetProperty("properties").GetProperty("code"));
             var details = error.GetProperty("properties").GetProperty("details");
             Assert.IsFalse(details.GetProperty("additionalProperties").GetBoolean());
             CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
             CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
-            Assert.AreEqual("string", details.GetProperty("properties").GetProperty("reason").GetProperty("type").GetString());
+            AssertStringEnumSchema<ErrorReason>(details.GetProperty("properties").GetProperty("reason"));
             Assert.AreEqual("integer", details.GetProperty("properties").GetProperty("limit").GetProperty("type").GetString());
-            Assert.AreEqual("string", details.GetProperty("properties").GetProperty("unit").GetProperty("type").GetString());
+            AssertStringEnumSchema<ErrorUnit>(details.GetProperty("properties").GetProperty("unit"));
             var input = tool.GetProperty("inputSchema");
             var description = tool.GetProperty("description").GetString()!;
             var properties = input.GetProperty("properties");

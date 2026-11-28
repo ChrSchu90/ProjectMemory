@@ -8,7 +8,7 @@ using ProjectMemory.Tools;
 /// </summary>
 /// <param name="code">The safe, stable contract error code.</param>
 /// <param name="details">Safe structured budget diagnostics, or null if not applicable.</param>
-internal sealed class MemoryFileException(string code, ErrorDetails? details = null) : IOException(code)
+internal sealed class MemoryFileException(ErrorCode code, ErrorDetails? details = null) : IOException(code.ToString())
 {
     #region Static Fields
 
@@ -27,7 +27,7 @@ internal sealed class MemoryFileException(string code, ErrorDetails? details = n
     /// <summary>
     /// Gets the contract error code.
     /// </summary>
-    internal string Code => Message;
+    internal ErrorCode Code { get; } = code;
 
     /// <summary>
     /// Gets the optional safe budget diagnostics.

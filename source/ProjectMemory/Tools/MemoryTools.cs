@@ -127,7 +127,7 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
         CancellationToken cancellationToken = default)
     {
         if (start_line < 1 || line_count is < 1 or > MemoryFileStore.MaximumBytes + 1 || byte_offset is < 0 or > MemoryFileStore.MaximumBytes || max_bytes is < 4 or > MemoryFileStore.MaximumBytes)
-            return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryReadResult>.Failure("INVALID_ARGUMENT")), logger);
+            return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryReadResult>.Failure(ErrorCode.InvalidArgument)), logger);
         return AdministrationTools.ExecuteAsync(() => manager.RunAsync(context_id, id => storeFiles.Read(id, path, start_line, line_count, byte_offset, max_bytes), cancellationToken), logger);
     }
 
@@ -152,7 +152,7 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
         CancellationToken cancellationToken = default)
     {
         if (!MemoryManager.ValidHash(expected_content_hash))
-            return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryChangeResult>.Failure("INVALID_ARGUMENT")), logger);
+            return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryChangeResult>.Failure(ErrorCode.InvalidArgument)), logger);
         return AdministrationTools.ExecuteAsync(() => manager.RunWriteAsync(context_id, expected_project_id, id => storeFiles.Write(id, path, content, expected_content_hash, cancellationToken), cancellationToken), logger);
     }
 
@@ -175,7 +175,7 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
         CancellationToken cancellationToken = default)
     {
         if (!MemoryManager.ValidHash(expected_content_hash))
-            return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryChangeResult>.Failure("INVALID_ARGUMENT")), logger);
+            return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryChangeResult>.Failure(ErrorCode.InvalidArgument)), logger);
         return AdministrationTools.ExecuteAsync(() => manager.RunWriteAsync(context_id, expected_project_id, id => storeFiles.Delete(id, path, expected_content_hash, cancellationToken), cancellationToken), logger);
     }
 
