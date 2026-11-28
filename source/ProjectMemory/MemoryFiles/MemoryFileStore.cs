@@ -31,6 +31,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     /// <summary>Maximum directory entries examined per request, including ignored names.</summary>
     internal const int MaximumEntries = 4096;
 
+    private const long MaximumCandidateBytes = 16L * MaximumBytes;
     private const int MaximumTreeDepth = 128;
     private const int MaximumPreflightEntries = 100_000;
     private static readonly TimeSpan PreflightDuration = TimeSpan.FromSeconds(30);
@@ -296,8 +297,8 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         if (stream.Length > MaximumBytes)
             return false;
         consumed += stream.Length;
-        if (consumed > 16L * MaximumBytes)
-            throw new MemoryFileException("SCAN_LIMIT");
+        if (consumed > MaximumCandidateBytes)
+            throw new MemoryFileException("SCAN_LIMIT", new("candidate_bytes", MaximumCandidateBytes, "bytes"));
         var bytes = ReadBytes(stream);
         try
         {
@@ -628,7 +629,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             {
                 CheckBudget(started, token);
                 if (++visited > MaximumEntries)
-                    throw new MemoryFileException("SCAN_LIMIT");
+                    throw new MemoryFileException("SCAN_LIMIT", new("directory_entries", MaximumEntries, "entries"));
                 var name = Path.GetFileName(file);
                 var path = prefix.Length == 0 ? name : prefix + "/" + name;
                 if (!ValidRelativePath(path, 16))
@@ -654,7 +655,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     {
         token.ThrowIfCancellationRequested();
         if (Stopwatch.GetElapsedTime(started) >= ScanDuration)
-            throw new MemoryFileException("SCAN_LIMIT");
+            throw new MemoryFileException("SCAN_LIMIT", new("directory_scan_time", (long)ScanDuration.TotalMilliseconds, "milliseconds"));
     }
 
     #endregion

@@ -79,7 +79,7 @@ docker run --rm --user 1000:1000 \
 
 Native Linux and Windows release archives require an installed **ripgrep 15.2.0 or newer with PCRE2 support**, discoverable as `rg` (or `rg.exe`) on `PATH`. These archives do not bundle ripgrep. Set `ProjectMemory__DataDirectory` to an existing absolute, writable directory when running outside Docker.
 
-Connect a compatible MCP client and explicitly create and bind a project before working with its memories. Client-specific skill sources and instruction templates are available under [`skills/`](skills/README.md); source folders are not standalone installation packages. `read_memory` returns the full note by default (up to 1 MiB); optional UTF-8 byte pagination and explicit read extents let clients reconstruct complete notes from smaller responses. See the [MCP interface](skills/common/references/mcp-interface.md) for the exact contract.
+Connect a compatible MCP client and explicitly create and bind a project before working with its memories. Client-specific skill sources and instruction templates are available under [`skills/`](skills/README.md); source folders are not standalone installation packages. `read_memory` returns the full note by default (up to 1 MiB); optional UTF-8 byte pagination and explicit read extents let clients reconstruct complete notes from smaller responses. Search and listing budget failures include structured diagnostics to help clients narrow their requests. See the [MCP interface](skills/common/references/mcp-interface.md) for the exact contract.
 
 ### 🛡️ Operating safely
 

@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Configuration;
 using ProjectMemory.MemoryFiles;
 using ProjectMemory.Search;
+using ProjectMemory.Tools;
 
 /// <summary>
 /// Exercises managed file publication, recovery and validation boundaries on private fixtures.
@@ -384,9 +385,37 @@ public sealed class MemoryFileStoreTests
 
         Assert.IsEmpty(_store.List(_project, "nested", 0, 50, default).Paths);
         File.WriteAllText(Path.Combine(_parent, ".extra"), "");
-        Refused(() => _store.List(_project, "nested", 0, 50, default), "SCAN_LIMIT");
-        Refused(() => Search("needle", "nested", 0, 50, default), "SCAN_LIMIT");
+        var details = new ErrorDetails("directory_entries", MemoryFileStore.MaximumEntries, "entries");
+        Refused(() => _store.List(_project, "nested", 0, 50, default), "SCAN_LIMIT", details);
+        Refused(() => Search("needle", "nested", 0, 50, default), "SCAN_LIMIT", details);
         Assert.IsEmpty(_store.List(_project, "nested/" + empty.Name, 0, 50, default).Paths);
+    }
+
+    /// <summary>
+    /// Verifies that elapsed directory scan time is reported distinctly and that cancellation remains cancellation.
+    /// </summary>
+    [TestMethod]
+    public void NavigationScanTimeBudget()
+    {
+        File.WriteAllText(Path.Combine(_parent, "one.md"), "needle");
+        _observe = point =>
+        {
+            if (point == LifecycleCheckpoint.ScanEntry)
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(5100));
+            }
+        };
+        Refused(() => _store.List(_project, "nested", 0, 1, default), "SCAN_LIMIT", new("directory_scan_time", 5000, "milliseconds"));
+
+        using var cancelled = new CancellationTokenSource();
+        _observe = point =>
+        {
+            if (point == LifecycleCheckpoint.ScanEntry)
+            {
+                cancelled.Cancel();
+            }
+        };
+        Assert.ThrowsExactly<OperationCanceledException>(() => _store.List(_project, "nested", 0, 1, cancelled.Token));
     }
 
     /// <summary>
@@ -430,7 +459,7 @@ public sealed class MemoryFileStoreTests
         var exact = Search("needle", "", 0, 1, default);
         Assert.IsEmpty(exact.Matches);
         File.WriteAllText(Path.Combine(_parent, "extra.md"), "a");
-        Refused(() => Search("needle", "", 0, 1, default), "SCAN_LIMIT");
+        Refused(() => Search("needle", "", 0, 1, default), "SCAN_LIMIT", new("candidate_bytes", 16L * MemoryFileStore.MaximumBytes, "bytes"));
     }
 
     /// <summary>
@@ -719,10 +748,11 @@ public sealed class MemoryFileStoreTests
         return RipgrepSearchService.SearchAsync(_store, _project, new(query, folder, null, new(), new(), new(Offset: offset, Limit: limit)), token).GetAwaiter().GetResult();
     }
 
-    private static void Refused(Action operation, string code)
+    private static void Refused(Action operation, string code, ErrorDetails? details = null)
     {
         var exception = Assert.ThrowsExactly<MemoryFileException>(operation);
         Assert.AreEqual(code, exception.Code);
+        Assert.AreEqual(details, exception.Details);
     }
 
     #endregion

@@ -5,4 +5,5 @@ namespace ProjectMemory.Tools;
 /// </summary>
 /// <param name="Code">The versioned application error code.</param>
 /// <param name="Message">The client-facing explanation.</param>
-internal sealed record AdministrationError(string Code, string Message);
+/// <param name="Details">Safe structured budget diagnostics, or null if not applicable.</param>
+internal sealed record AdministrationError(string Code, string Message, ErrorDetails? Details);

@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Tools;
 
 /// <summary>Runs the installed read-only ripgrep with bounded, concurrent pipe readers.</summary>
 /// <param name="executable">Trusted executable name or path, selected at composition time.</param>
@@ -20,6 +21,7 @@ internal sealed class RipgrepProcess(string executable)
     private const int MaxEventBytes = 256 * 1024;
     private const int MaxStdout = 4 * 1024 * 1024;
     private const int MaxStderr = 32 * 1024;
+    private const int MaxRecords = 20000;
 
     #endregion
 
@@ -105,26 +107,26 @@ internal sealed class RipgrepProcess(string executable)
                     if (!stdout)
                     {
                         if (errors.Length + count > MaxStderr)
-                            throw new MemoryFileException("SCAN_LIMIT");
+                            throw new MemoryFileException("SCAN_LIMIT", new("stderr_bytes", MaxStderr, "bytes"));
                         errors.Write(buffer, 0, count);
                         continue;
                     }
 
                     _bytes += count;
                     if (_bytes > MaxStdout)
-                        throw new MemoryFileException("SCAN_LIMIT");
+                        throw new MemoryFileException("SCAN_LIMIT", new("stdout_bytes", MaxStdout, "bytes"));
                     for (var offset = 0; offset < count;)
                     {
                         var end = Array.IndexOf(buffer, delimiter, offset, count - offset);
                         var size = (end < 0 ? count : end) - offset;
                         if (line.Length + size > MaxEventBytes)
-                            throw new MemoryFileException("SCAN_LIMIT");
+                            throw new MemoryFileException("SCAN_LIMIT", new("record_bytes", MaxEventBytes, "bytes"));
                         line.Write(buffer, offset, size);
                         offset += size;
                         if (end >= 0)
                         {
-                            if (++_events > 20000)
-                                throw new MemoryFileException("SCAN_LIMIT");
+                            if (++_events > MaxRecords)
+                                throw new MemoryFileException("SCAN_LIMIT", new("records", MaxRecords, "records"));
                             record(line.GetBuffer().AsMemory(0, (int)line.Length));
                             line.SetLength(0);
                             offset++;

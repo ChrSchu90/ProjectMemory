@@ -14,6 +14,7 @@ using ProjectMemory.MemoryFiles;
 using ProjectMemory.Project;
 using ProjectMemory.Search;
 using ProjectMemory.Tests.Hosting;
+using ProjectMemory.Tools;
 
 /// <summary>Exercises the real ripgrep adapter and its process failure boundary on disposable fixtures.</summary>
 [TestClass]
@@ -247,21 +248,22 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         var root = Fixture.CreateRoot();
         try
         {
-            async Task Fails(string executable, string[] args, string code)
+            async Task Fails(string executable, string[] args, string code, ErrorDetails? details = null)
             {
                 var error = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => new RipgrepProcess(executable)
                     .RunAsync(root, args, 10, _ => { }, default));
                 Assert.AreEqual(code, error.Code);
+                Assert.AreEqual(details, error.Details);
             }
 
             await Fails(Path.Combine(root, "missing"), [], "SEARCH_UNAVAILABLE");
             if (OperatingSystem.IsLinux())
             {
                 await Fails("/bin/sh", ["-c", "exit 2"], "SEARCH_FAILED");
-                await Fails("/bin/sh", ["-c", "head -c 300000 /dev/zero"], "SCAN_LIMIT");
-                await Fails("/bin/sh", ["-c", "head -c 50000 /dev/zero >&2"], "SCAN_LIMIT");
-                await Fails("/bin/sh", ["-c", "yes x | head -n 21000"], "SCAN_LIMIT");
-                await Fails("/bin/sh", ["-c", "awk 'BEGIN { for (i=0;i<5000;i++) printf \"%01024d\\n\", i }'"], "SCAN_LIMIT");
+                await Fails("/bin/sh", ["-c", "head -c 300000 /dev/zero"], "SCAN_LIMIT", new("record_bytes", 256 * 1024, "bytes"));
+                await Fails("/bin/sh", ["-c", "head -c 50000 /dev/zero >&2"], "SCAN_LIMIT", new("stderr_bytes", 32 * 1024, "bytes"));
+                await Fails("/bin/sh", ["-c", "yes x | head -n 21000"], "SCAN_LIMIT", new("records", 20000, "records"));
+                await Fails("/bin/sh", ["-c", "awk 'BEGIN { for (i=0;i<5000;i++) printf \"%01024d\\n\", i }'"], "SCAN_LIMIT", new("stdout_bytes", 4 * 1024 * 1024, "bytes"));
                 await Fails("/bin/sh", ["-c", "printf unfinished"], "SEARCH_PROTOCOL");
             }
 
@@ -288,7 +290,93 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         }
     }
 
-    /// <summary>Verifies four concurrent child slots, queued cancellation, independent project writes and deadline cleanup.</summary>
+    /// <summary>
+    /// Verifies that exceeding the context collection budget reports its specific reason and applied limit.
+    /// </summary>
+    [TestMethod]
+    public void ContextBudgetDetails()
+    {
+        var results = new RipgrepResults(Guid.NewGuid(), new(@"a\n+", "", null, new(Syntax: "regex", Multiline: true), new(), new(Before: 1)));
+        var batch = results.BeginBatch(["a.md"]);
+        batch.Accept("""{"type":"begin","data":{"path":{"text":"a.md"}}}"""u8.ToArray());
+        var text = "a" + new string('\n', 20002);
+        var record = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "match",
+            data = new
+            {
+                path = new { text = "a.md" }, line_number = 1, absolute_offset = 0,
+                lines = new { text }, submatches = new[] { new { match = new { text }, start = 0, end = text.Length } }
+            }
+        });
+        var error = Assert.ThrowsExactly<MemoryFileException>(() => batch.Accept(record));
+        Assert.AreEqual("SCAN_LIMIT", error.Code);
+        Assert.AreEqual(new ErrorDetails("context_lines", 20000, "lines"), error.Details);
+    }
+
+    /// <summary>
+    /// Verifies that search limit details survive MCP serialization without returning partial results, while normal failures carry null details.
+    /// </summary>
+    /// <returns>A task that completes after checking the structured and equivalent text results and successful recovery.</returns>
+    [TestMethod]
+    public async Task SearchBudgetDetailsAndRecovery()
+    {
+        await using var host = await Fixture.StartAsync();
+        using var client = host.CreateClient();
+        var id = await Register(client);
+        // Small match records keep this fixture below the pipe and record limits while exceeding the submatch budget.
+        var text = string.Concat(Enumerable.Repeat(new string('x', 1024) + "\n", 17));
+        await Note(client, id, "many.md", text);
+        var failed = await CallToolAsync(client, "search_memories", new
+        {
+            context_id = Context, query = "x", file = "many.md", output = new { limit = 1, max_hits_per_file = 1 }
+        }, error: "SCAN_LIMIT");
+        AssertDetails(failed, "submatches", 16384, "submatches");
+        var recovered = await CallToolAsync(client, "search_memories", new { context_id = Context, query = new string('x', 256), file = "many.md", output = new { view = "counts" } });
+        Assert.AreEqual(68, recovered.GetProperty("data").GetProperty("counts")[0].GetProperty("occurrences").GetInt32());
+        var invalid = await CallToolAsync(client, "search_memories", new { context_id = Context, query = "" }, error: "INVALID_ARGUMENT");
+        Assert.AreEqual(JsonValueKind.Null, invalid.GetProperty("error").GetProperty("details").ValueKind);
+    }
+
+    /// <summary>
+    /// Verifies that oversized ignore rules return a precise limit diagnostic without disclosing their contents or host path.
+    /// </summary>
+    /// <returns>A task that completes after verifying the refusal through MCP.</returns>
+    [TestMethod]
+    public async Task IgnoreFileBudgetDetails()
+    {
+        var root = Fixture.CreateRoot();
+        try
+        {
+            string project;
+            await using (var first = await Fixture.StartAsync(root: root, ownsRoot: false))
+            {
+                using var client = first.CreateClient();
+                project = await Register(client);
+                await Note(client, project, "one.md", "needle");
+            }
+
+            const string marker = "private-ignore-marker";
+            await File.WriteAllTextAsync(Path.Combine(root, "projects", project, ".ignore"), marker + new string('x', 65536));
+            await using var host = await Fixture.StartAsync(root: root, ownsRoot: false);
+            using var api = host.CreateClient();
+            var failed = await CallToolAsync(api, "search_memories", new
+            {
+                context_id = Context, query = "needle", files = new { respect_ignore_files = true }
+            }, error: "SCAN_LIMIT");
+            AssertDetails(failed, "ignore_file_bytes", 65536, "bytes");
+            Assert.AreEqual("Scan limit reached. Narrow the selection or adjust the search options.", failed.GetProperty("error").GetProperty("message").GetString());
+            Assert.IsFalse(failed.GetRawText().Contains(marker, StringComparison.Ordinal));
+            Assert.IsFalse(failed.GetRawText().Contains(JsonSerializer.Serialize(root)[1..^1], StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies four concurrent child slots, queued cancellation, independent project writes and deadline cleanup.</summary>
     /// <returns>The asynchronous fixture verification.</returns>
     [TestMethod]
     public async Task ChildAdmissionAndReaping()
@@ -347,6 +435,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             using var shortSearch = new RipgrepSearchService(manager, files, executable, TimeSpan.FromMilliseconds(800));
             var timed = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => shortSearch.RunAsync(Context, query, default));
             Assert.AreEqual("SEARCH_TIMEOUT", timed.Code);
+            Assert.AreEqual(new ErrorDetails("deadline", 800, "milliseconds"), timed.Details);
             Assert.HasCount(5, Directory.GetFiles(temp, "*.ready"));
             foreach (var marker in Directory.GetFiles(temp, "*.ready"))
             {
@@ -401,6 +490,15 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     #endregion
 
     #region Private Methods
+
+    private static void AssertDetails(JsonElement envelope, string reason, long limit, string unit)
+    {
+        var details = envelope.GetProperty("error").GetProperty("details");
+        CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.AreEqual(reason, details.GetProperty("reason").GetString());
+        Assert.AreEqual(limit, details.GetProperty("limit").GetInt64());
+        Assert.AreEqual(unit, details.GetProperty("unit").GetString());
+    }
 
     private static async Task<string> Register(HttpClient client)
     {

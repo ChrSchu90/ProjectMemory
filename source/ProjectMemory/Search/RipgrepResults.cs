@@ -15,6 +15,9 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
 {
     #region Static Fields
 
+    private const int MaxSubmatches = 16384;
+    private const int MaxContextLines = 20000;
+
     #endregion
 
     #region Private Fields
@@ -106,8 +109,8 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
         var spans = new List<SearchSpan>();
         foreach (var sub in data.GetProperty("submatches").EnumerateArray())
         {
-            if (++_spans > 16384)
-                throw new MemoryFileException("SCAN_LIMIT");
+            if (++_spans > MaxSubmatches)
+                throw new MemoryFileException("SCAN_LIMIT", new("submatches", MaxSubmatches, "submatches"));
             var start = sub.GetProperty("start").GetInt32();
             var end = sub.GetProperty("end").GetInt32();
             if (start < 0 || start > end || end > utf8.Length || (spans.Count > 0 && start < spans[^1].EndByte)
@@ -120,8 +123,8 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
         var last = checked(line + body.AsSpan().Count('\n'));
         if (request.Output.Before + request.Output.After > 0)
         {
-            if (last - line + _context.Count > 20000)
-                throw new MemoryFileException("SCAN_LIMIT");
+            if (last - line + _context.Count > MaxContextLines)
+                throw new MemoryFileException("SCAN_LIMIT", new("context_lines", MaxContextLines, "lines"));
             var number = line;
             foreach (var part in body.Split('\n'))
             {

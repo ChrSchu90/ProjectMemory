@@ -42,8 +42,9 @@ internal sealed record AdministrationResponse<TData>(string ContractVersion, boo
     /// Creates an unsuccessful response with a safe fixed message.
     /// </summary>
     /// <param name="code">The stable administration error code used to select a safe message.</param>
-    /// <returns>An unsuccessful response containing the error code and message, with no data payload.</returns>
-    public static AdministrationResponse<TData> Failure(string code) => new(CurrentContractVersion, false, null, new(code, code switch
+    /// <param name="details">Safe structured budget diagnostics, or null if not applicable.</param>
+    /// <returns>An unsuccessful response containing the error code, message and optional details, with no data payload.</returns>
+    public static AdministrationResponse<TData> Failure(string code, ErrorDetails? details = null) => new(CurrentContractVersion, false, null, new(code, code switch
     {
         "INVALID_CONTEXT" => "Supply an exact git:, chat: or local: context with 1-255 visible ASCII suffix characters.",
         "INVALID_ARGUMENT" => "Arguments do not match the tool contract.",
@@ -68,9 +69,9 @@ internal sealed record AdministrationResponse<TData>(string ContractVersion, boo
         "SEARCH_FAILED" => "Search could not complete.",
         "SEARCH_UNAVAILABLE" => "The search executable is unavailable.",
         "INVALID_PATTERN" => "Invalid search pattern or glob.",
-        "SCAN_LIMIT" => "Scan limit reached. Select a smaller folder and retry.",
+        "SCAN_LIMIT" => "Scan limit reached. Narrow the selection or adjust the search options.",
         _ => "The operation could not be completed."
-    }));
+    }, details));
 
     #endregion
 

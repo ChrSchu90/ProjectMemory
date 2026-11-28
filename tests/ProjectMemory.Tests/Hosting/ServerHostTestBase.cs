@@ -137,7 +137,9 @@ public abstract class ServerHostTestBase
         Assert.IsTrue(JsonElement.DeepEquals(content, fallback.RootElement));
         if (error is not null)
         {
-            Assert.AreEqual(error, content.GetProperty("error").GetProperty("code").GetString());
+            var failure = content.GetProperty("error");
+            Assert.AreEqual(error, failure.GetProperty("code").GetString());
+            Assert.AreEqual(error is "SCAN_LIMIT" or "SEARCH_TIMEOUT" ? JsonValueKind.Object : JsonValueKind.Null, failure.GetProperty("details").ValueKind);
             Assert.AreEqual(JsonValueKind.Null, content.GetProperty("data").ValueKind);
         }
         else

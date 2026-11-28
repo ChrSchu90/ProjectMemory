@@ -287,7 +287,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
         }
         catch (MemoryFileException exception)
         {
-            return Encode(AdministrationResponse<TData>.Failure(exception.Code));
+            return Encode(AdministrationResponse<TData>.Failure(exception.Code, exception.Details));
         }
         catch (Exception exception) when (exception is SqliteException or DbUpdateException or IOException or UnauthorizedAccessException)
         {

@@ -70,6 +70,7 @@ public sealed class ServerHostTests : ServerHostTestBase
         Assert.IsTrue(instructions.Contains("expected_content_hash", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("expected_project_id", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("error.details", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("Verify uncertain mutation outcomes", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("explicit user approval", StringComparison.Ordinal));
         Assert.IsTrue(result.GetProperty("capabilities").TryGetProperty("tools", out _));
@@ -437,7 +438,17 @@ public sealed class ServerHostTests : ServerHostTestBase
             CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
             Assert.IsFalse(output.GetProperty("additionalProperties").GetBoolean());
             Assert.IsFalse(data.GetProperty("additionalProperties").GetBoolean());
-            Assert.IsFalse(output.GetProperty("properties").GetProperty("error").GetProperty("additionalProperties").GetBoolean());
+            var error = output.GetProperty("properties").GetProperty("error");
+            Assert.IsFalse(error.GetProperty("additionalProperties").GetBoolean());
+            CollectionAssert.AreEquivalent(new[] { "code", "message", "details" }, error.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
+            CollectionAssert.AreEquivalent(new[] { "code", "message", "details" }, error.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+            var details = error.GetProperty("properties").GetProperty("details");
+            Assert.IsFalse(details.GetProperty("additionalProperties").GetBoolean());
+            CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
+            CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+            Assert.AreEqual("string", details.GetProperty("properties").GetProperty("reason").GetProperty("type").GetString());
+            Assert.AreEqual("integer", details.GetProperty("properties").GetProperty("limit").GetProperty("type").GetString());
+            Assert.AreEqual("string", details.GetProperty("properties").GetProperty("unit").GetProperty("type").GetString());
             var input = tool.GetProperty("inputSchema");
             var description = tool.GetProperty("description").GetString()!;
             var properties = input.GetProperty("properties");
@@ -463,6 +474,7 @@ public sealed class ServerHostTests : ServerHostTestBase
                     Assert.IsTrue(properties.GetProperty("content").GetProperty("description").GetString()!.Contains("without NUL", StringComparison.Ordinal));
                     break;
                 case "search_memories":
+                    Assert.IsTrue(description.Contains("error.details", StringComparison.Ordinal));
                     Assert.IsTrue(description.Contains("smaller output pages", StringComparison.Ordinal));
                     Assert.IsTrue(properties.GetProperty("output").GetProperty("description").GetString()!.Contains("not scan budgets", StringComparison.Ordinal));
                     break;

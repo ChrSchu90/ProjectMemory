@@ -22,6 +22,8 @@ internal sealed class RipgrepSearchService : IDisposable
 
     internal static readonly Version MinimumRipgrepVersion = new(15, 2, 0);
 
+    private const int MaxIgnoreFileBytes = 65536;
+
     #endregion
 
     #region Private Fields
@@ -94,7 +96,7 @@ internal sealed class RipgrepSearchService : IDisposable
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new MemoryFileException("SEARCH_TIMEOUT");
+            throw new MemoryFileException("SEARCH_TIMEOUT", new("deadline", (long)_timeout.TotalMilliseconds, "milliseconds"));
         }
     }
 
@@ -195,8 +197,8 @@ internal sealed class RipgrepSearchService : IDisposable
                     throw new MemoryFileException("UNSAFE_PATH");
                 if (info.Exists)
                 {
-                    if (info.Length > 65536)
-                        throw new MemoryFileException("SCAN_LIMIT");
+                    if (info.Length > MaxIgnoreFileBytes)
+                        throw new MemoryFileException("SCAN_LIMIT", new("ignore_file_bytes", MaxIgnoreFileBytes, "bytes"));
                     ignores.Add("--ignore-file");
                     ignores.Add(name);
                 }

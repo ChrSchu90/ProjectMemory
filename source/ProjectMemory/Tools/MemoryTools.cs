@@ -50,7 +50,7 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     /// <param name="cancellationToken">Cancellation while routing and scanning.</param>
     /// <returns>The versioned page or safe error with matching JSON fallback.</returns>
     [McpServerTool(Name = "list_memories", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryListResult>))]
-    [Description("Return the resolved project UUID and recursively list exact Markdown paths in ordinal order. Follow has_more with the next offset. Narrow the folder on SCAN_LIMIT; smaller pages alone do not avoid scan limits.")]
+    [Description("Return the resolved project UUID and recursively list exact Markdown paths in ordinal order. Follow has_more with the next offset. Use error.details on SCAN_LIMIT to narrow the folder; smaller pages alone do not avoid scan limits.")]
     public Task<CallToolResult> ListMemoriesAsync(
         [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact project-relative subtree, or empty for the project root."), MaxLength(1024)] string folder = "",
@@ -72,7 +72,7 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     /// <param name="cancellationToken">Request cancellation.</param>
     /// <returns>A versioned page or a typed error.</returns>
     [McpServerTool(Name = "search_memories", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemorySearchResult>))]
-    [Description("Return the resolved project UUID and search eligible project Markdown using case-insensitive literal matching by default. Use match for regex, files for filters, and output for projections and paging. On scan limits or timeout, narrow scope or pattern; smaller output pages alone do not reduce scan pressure.")]
+    [Description("Return the resolved project UUID and search eligible project Markdown using case-insensitive literal matching by default. Use match for regex, files for filters, and output for projections and paging. On SCAN_LIMIT or SEARCH_TIMEOUT, use error.details to choose a narrower scope or adjusted search options; smaller output pages alone do not reduce scan pressure.")]
     public Task<CallToolResult> SearchMemoriesAsync(
         [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Nonblank pattern up to 512 UTF-16 units. Use regex escapes for multiline.")] string query,
