@@ -268,19 +268,19 @@ internal sealed class RipgrepSearchService : IDisposable
     {
         var m = request.Match;
         var args = new List<string> { "--json", "--no-config", "--no-ignore", "--no-follow", "--threads=1", "--max-filesize=1M",
-            "--regex-size-limit=4M", "--dfa-size-limit=4M", "--encoding=utf-8", "--crlf", "--engine", m.Engine,
-            m.Case switch { "ignore" => "-i", "smart" => "-S", _ => "-s" } };
-        if (m.Syntax == "literal")
+            "--regex-size-limit=4M", "--dfa-size-limit=4M", "--encoding=utf-8", "--crlf", "--engine", m.Engine == SearchEngine.Pcre2 ? "pcre2" : "default",
+            m.Case switch { SearchCase.Ignore => "-i", SearchCase.Smart => "-S", _ => "-s" } };
+        if (m.Syntax == SearchSyntax.Literal)
         {
             args.Add("-F");
         }
 
-        if (m.Boundary == "word")
+        if (m.Boundary == SearchBoundary.Word)
         {
             args.Add("-w");
         }
 
-        if (m.Boundary == "line")
+        if (m.Boundary == SearchBoundary.Line)
         {
             args.Add("-x");
         }

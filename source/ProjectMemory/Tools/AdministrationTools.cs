@@ -16,9 +16,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
-using ProjectMemory.Project;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Project;
 using ProjectMemory.Routing;
+using ProjectMemory.Search;
 
 /// <summary>
 /// Exposes project and context administration operations as attributed MCP methods.
@@ -39,7 +40,13 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
         {
             new JsonStringEnumConverter<ErrorCode>(allowIntegerValues: false),
             new JsonStringEnumConverter<ErrorReason>(allowIntegerValues: false),
-            new JsonStringEnumConverter<ErrorUnit>(allowIntegerValues: false)
+            new JsonStringEnumConverter<ErrorUnit>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchSyntax>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchEngine>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchCase>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchBoundary>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchView>(allowIntegerValues: false),
+            new JsonStringEnumConverter<ProjectStatus>(allowIntegerValues: false)
         }
     };
 
@@ -228,7 +235,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
 
             if (tool.ProtocolTool.Name == "search_memories")
             {
-                Search.SearchRequest.DescribeSchema(input);
+                SearchRequest.DescribeSchema(input);
             }
 
             tool.ProtocolTool.InputSchema = JsonSerializer.SerializeToElement(input);
@@ -311,6 +318,11 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
 
     private static bool IsValidArgument(JsonElement property, JsonElement value)
     {
+        // String enum schemas may omit type. Check exact wire names before SDK binding,
+        // whose standard enum converter also accepts case-insensitive names.
+        if (property.TryGetProperty("enum", out var allowedValues))
+            return IsValidString(value, allowedValues);
+
         var type = property.GetProperty("type");
         bool HasType(string name) => type.ValueKind == JsonValueKind.String ? type.GetString() == name
             : type.EnumerateArray().Any(item => item.GetString() == name);
@@ -327,12 +339,18 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
             return value.ValueKind == JsonValueKind.Array
                 && (!property.TryGetProperty("maxItems", out var maxItems) || value.GetArrayLength() <= maxItems.GetInt32())
                 && value.EnumerateArray().All(item => IsValidArgument(property.GetProperty("items"), item));
+        return IsValidString(value);
+    }
+
+    private static bool IsValidString(JsonElement value, JsonElement allowedValues = default)
+    {
         if (value.ValueKind != JsonValueKind.String)
             return false;
         try
         {
             // Reject malformed escaped UTF-16 before SDK parameter binding can expose a parser exception.
-            return value.GetString() is not null;
+            return value.GetString() is { } text && (allowedValues.ValueKind == JsonValueKind.Undefined
+                || allowedValues.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.GetString() == text));
         }
         catch (InvalidOperationException)
         {
@@ -355,7 +373,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
 /// <param name="ProjectId">The immutable server-issued project identifier.</param>
 /// <param name="ProjectName">The human-readable project name.</param>
 /// <param name="Status">The serialized lifecycle state, active or archived.</param>
-internal sealed record ProjectDetails(Guid ProjectId, string ProjectName, string Status);
+internal sealed record ProjectDetails(Guid ProjectId, string ProjectName, ProjectStatus Status);
 
 /// <summary>
 /// Contains the project returned by creation.

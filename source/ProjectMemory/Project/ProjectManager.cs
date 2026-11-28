@@ -188,7 +188,7 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
 
     private static bool ValidPage(int offset, int limit) => offset >= 0 && limit is >= 1 and <= 200;
 
-    private static ProjectDetails Describe(ProjectRouting project) => new(project.MemoryProjectId, project.MemoryProjectName, project.Status == ProjectStatus.Active ? "active" : "archived");
+    private static ProjectDetails Describe(ProjectRouting project) => new(project.MemoryProjectId, project.MemoryProjectName, project.Status);
 
     private static AdministrationResponse<TData> Failure<TData>(RegistryError error) where TData : class => AdministrationResponse<TData>.Failure(error switch
     {

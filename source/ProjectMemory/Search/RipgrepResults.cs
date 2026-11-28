@@ -57,7 +57,7 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
         var sorted = _hits.OrderBy(h => h.Path, StringComparer.Ordinal).ThenBy(h => h.Line).ThenBy(h => h.Submatches.FirstOrDefault()?.StartByte ?? 0);
         var hits = sorted.GroupBy(h => h.Path).SelectMany(g => g.Take(options.MaxHitsPerFile ?? int.MaxValue)).ToArray();
         var counts = hits.GroupBy(h => h.Path).Select(g => new SearchCount(g.Key, g.Count(), g.Sum(h => h.Submatches.Length))).ToArray();
-        var page = options.View == "lines" ? hits.Skip(options.Offset).Take(options.Limit).ToArray() : [];
+        var page = options.View == SearchView.Lines ? hits.Skip(options.Offset).Take(options.Limit).ToArray() : [];
         var files = counts.Skip(options.Offset).Take(options.Limit).ToArray();
         var context = new HashSet<(string, int)>();
         foreach (var hit in page)
@@ -76,9 +76,9 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
 
         var surroundings = context.Where(_context.ContainsKey).Select(key => _context[key])
             .OrderBy(c => c.Path, StringComparer.Ordinal).ThenBy(c => c.Line).ToArray();
-        return new(projectId, options.View, page, options.View == "files" ? files.Select(c => c.Path).ToArray() : [],
-            options.View == "counts" ? files : [], surroundings, options.Offset, options.Limit,
-            (options.View == "lines" ? hits.Length : counts.Length) - options.Offset > options.Limit, hits.Length < _hits.Count);
+        return new(projectId, options.View, page, options.View == SearchView.Files ? files.Select(c => c.Path).ToArray() : [],
+            options.View == SearchView.Counts ? files : [], surroundings, options.Offset, options.Limit,
+            (options.View == SearchView.Lines ? hits.Length : counts.Length) - options.Offset > options.Limit, hits.Length < _hits.Count);
     }
 
     #endregion

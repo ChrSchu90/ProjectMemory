@@ -15,6 +15,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Database;
 using ProjectMemory.Hosting;
+using ProjectMemory.Routing;
 using ProjectMemory.Search;
 using ProjectMemory.Tools;
 using Serilog.Core;
@@ -112,6 +113,16 @@ public sealed class ServerHostTests : ServerHostTestBase
         var match = properties.GetProperty("match").GetProperty("properties");
         var files = properties.GetProperty("files").GetProperty("properties");
         var output = properties.GetProperty("output").GetProperty("properties");
+        AssertStringEnumSchema<SearchSyntax>(match.GetProperty("syntax"));
+        AssertStringEnumSchema<SearchEngine>(match.GetProperty("engine"));
+        AssertStringEnumSchema<SearchCase>(match.GetProperty("case"));
+        AssertStringEnumSchema<SearchBoundary>(match.GetProperty("boundary"));
+        AssertStringEnumSchema<SearchView>(output.GetProperty("view"));
+        Assert.AreEqual("literal", match.GetProperty("syntax").GetProperty("default").GetString());
+        Assert.AreEqual("default", match.GetProperty("engine").GetProperty("default").GetString());
+        Assert.AreEqual("ignore", match.GetProperty("case").GetProperty("default").GetString());
+        Assert.AreEqual("any", match.GetProperty("boundary").GetProperty("default").GetString());
+        Assert.AreEqual("lines", output.GetProperty("view").GetProperty("default").GetString());
         foreach (var array in new[] { match.GetProperty("alternatives"), files.GetProperty("include"), files.GetProperty("exclude") })
         {
             Assert.AreEqual(SearchRequest.MaximumListItems, array.GetProperty("maxItems").GetInt32());
@@ -488,7 +499,16 @@ public sealed class ServerHostTests : ServerHostTestBase
                     Assert.IsTrue(properties.GetProperty("expected_content_hash").GetProperty("description").GetString()!.Contains("read_memory", StringComparison.Ordinal));
                     Assert.IsTrue(properties.GetProperty("content").GetProperty("description").GetString()!.Contains("without NUL", StringComparison.Ordinal));
                     break;
+                case "list_projects":
+                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("projects").GetProperty("items").GetProperty("properties").GetProperty("status"));
+                    break;
+                case "create_project":
+                case "archive_project":
+                case "reactivate_project":
+                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("project").GetProperty("properties").GetProperty("status"));
+                    break;
                 case "search_memories":
+                    AssertStringEnumSchema<SearchView>(data.GetProperty("properties").GetProperty("view"));
                     Assert.IsTrue(description.Contains("error.details", StringComparison.Ordinal));
                     Assert.IsTrue(description.Contains("smaller output pages", StringComparison.Ordinal));
                     Assert.IsTrue(properties.GetProperty("output").GetProperty("description").GetString()!.Contains("not scan budgets", StringComparison.Ordinal));

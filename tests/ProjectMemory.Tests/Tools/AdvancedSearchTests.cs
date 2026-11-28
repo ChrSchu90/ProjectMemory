@@ -1,6 +1,7 @@
 namespace ProjectMemory.Tests.Tools;
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -54,16 +55,20 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             (await CallToolAsync(client, "search_memories", new { context_id = Context, query, match, output })).GetProperty("data");
 
         var andContext = await Find("cat", new { boundary = "word", alternatives = new[] { "other" } }, new { before = 1, after = 1 });
+        Assert.AreEqual("lines", andContext.GetProperty("view").GetString());
         var rows = andContext.GetProperty("matches").EnumerateArray().ToArray();
         Assert.HasCount(3, rows);
         Assert.AreEqual(2, rows[0].GetProperty("line").GetInt32());
         Assert.AreEqual(2, rows[0].GetProperty("submatches").GetArrayLength());
         Assert.AreEqual(4, rows[0].GetProperty("submatches")[1].GetProperty("start_byte").GetInt32());
         CollectionAssert.AreEqual(new[] { 1, 2, 3, 4 }, andContext.GetProperty("context").EnumerateArray().Select(c => c.GetProperty("line").GetInt32()).ToArray());
-        var counts = (await Find("cat", new { boundary = "word" }, new { view = "counts" })).GetProperty("counts")[0];
+        var countResult = await Find("cat", new { boundary = "word" }, new { view = "counts" });
+        Assert.AreEqual("counts", countResult.GetProperty("view").GetString());
+        var counts = countResult.GetProperty("counts")[0];
         Assert.AreEqual(2, counts.GetProperty("records").GetInt32());
         Assert.AreEqual(3, counts.GetProperty("occurrences").GetInt32());
         var capped = await Find("cat", new { alternatives = new[] { "other" } }, new { view = "files", limit = 1, max_hits_per_file = 1 });
+        Assert.AreEqual("files", capped.GetProperty("view").GetString());
         Assert.IsTrue(capped.GetProperty("limited_by_request").GetBoolean());
         Assert.IsTrue(capped.GetProperty("has_more").GetBoolean());
         Assert.AreEqual("a.md", capped.GetProperty("files")[0].GetString());
@@ -110,6 +115,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             context_id = Context, query = "needle", file = (string?)null,
             match = (object?)null, files = (object?)null, output = (object?)null
         });
+        Assert.AreEqual("lines", nullable.GetProperty("data").GetProperty("view").GetString());
         Assert.AreEqual(1, nullable.GetProperty("data").GetProperty("matches").GetArrayLength());
         var nestedNull = await CallToolAsync(client, "search_memories", new { context_id = Context, query = "needle", match = new { alternatives = (string[]?)null } });
         Assert.AreEqual(1, nestedNull.GetProperty("data").GetProperty("matches").GetArrayLength());
@@ -213,6 +219,34 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     }
 
     /// <summary>
+    /// Verifies that search enum arguments require exact supported wire names and malformed values retain the structured error contract.
+    /// </summary>
+    /// <returns>A task that completes after checking every enum argument against invalid JSON values.</returns>
+    [TestMethod]
+    public async Task SearchEnumArgumentsRequireExactWireNames()
+    {
+        await using var host = await Fixture.StartAsync();
+        using var client = host.CreateClient();
+        var id = await Register(client);
+        await Note(client, id, "one.md", "needle\n");
+        var fields = new[] { (Group: "match", Name: "syntax", Valid: "literal"),
+            (Group: "match", Name: "engine", Valid: "default"), (Group: "match", Name: "case", Valid: "ignore"),
+            (Group: "match", Name: "boundary", Valid: "any"), (Group: "output", Name: "view", Valid: "lines") };
+        foreach (var field in fields)
+        {
+            var arguments = new Dictionary<string, object?> { ["context_id"] = Context, ["query"] = "needle" };
+            arguments[field.Group] = new Dictionary<string, object?> { [field.Name] = field.Valid };
+            await CallToolAsync(client, "search_memories", arguments);
+            foreach (var value in new object?[] { "unknown", field.Valid.ToUpperInvariant(), " " + field.Valid,
+                field.Valid + " ", field.Valid + ", " + field.Valid, "0", 0, -1, 1.5, null, false, new[] { field.Valid }, new { } })
+            {
+                arguments[field.Group] = new Dictionary<string, object?> { [field.Name] = value };
+                await CallToolAsync(client, "search_memories", arguments, error: "INVALID_ARGUMENT");
+            }
+        }
+    }
+
+    /// <summary>
     /// Verifies that all installations launch ripgrep from PATH and reject unsupported versions.
     /// </summary>
     [TestMethod]
@@ -296,7 +330,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     [TestMethod]
     public void ContextBudgetDetails()
     {
-        var results = new RipgrepResults(Guid.NewGuid(), new(@"a\n+", "", null, new(Syntax: "regex", Multiline: true), new(), new(Before: 1)));
+        var results = new RipgrepResults(Guid.NewGuid(), new(@"a\n+", "", null, new(Syntax: SearchSyntax.Regex, Multiline: true), new(), new(Before: 1)));
         var batch = results.BeginBatch(["a.md"]);
         batch.Accept("""{"type":"begin","data":{"path":{"text":"a.md"}}}"""u8.ToArray());
         var text = "a" + new string('\n', 20002);
