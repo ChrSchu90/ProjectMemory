@@ -48,8 +48,8 @@ internal sealed record SearchOutput(
     [property: Description("Preceding lines per match, 0–8, lines view only.")] int Before = 0,
     [property: Description("Following lines per match, 0–8, lines view only.")] int After = 0,
     [property: Description("Rows skipped after sorting and projection, 0–100000.")] int Offset = 0,
-    [property: Description("Rows per page, 1–200.")] int Limit = SearchRequest.DefaultPageLimit,
-    [property: Description("Keep the first 1–1000 matching records per file before projection.")] int? MaxHitsPerFile = null);
+    [property: Description("Rows per page, 1–200. Limits the response, not the scan budget.")] int Limit = SearchRequest.DefaultPageLimit,
+    [property: Description("Keep the first 1–1000 matching records per file before projection. Does not cap the underlying scan.")] int? MaxHitsPerFile = null);
 
 /// <summary>Validated request shared by selection, process invocation and projection.</summary>
 /// <param name="Query">Primary pattern.</param>

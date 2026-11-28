@@ -66,7 +66,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the registry query.</param>
     /// <returns>A task containing the project page or a structured error, with matching JSON text.</returns>
     [McpServerTool(Name = "list_projects", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectListResult>))]
-    [Description("List registered active and archived projects without selecting a default project.")]
+    [Description("List registered active and archived projects and their immutable project IDs. Follow has_more for additional pages. Does not select a default project.")]
     public Task<CallToolResult> ListProjectsAsync(
         [Description("Number of projects to skip."), Range(0, int.MaxValue)] int offset = 0,
         [Description("Page size from 1 through 200."), Range(1, 200)] int limit = 50,
@@ -82,7 +82,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel project creation.</param>
     /// <returns>A task containing the created project or a structured validation or storage error.</returns>
     [McpServerTool(Name = "create_project", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectResult>))]
-    [Description("Create an active project with a server-issued immutable ID. No host path can be supplied.")]
+    [Description("Create an active project with a server-issued immutable ID. Obtain explicit user approval. Does not bind a context; no host path can be supplied.")]
     public Task<CallToolResult> CreateProjectAsync(
         [Description("Project display name, from 1 through 255 characters."), MinLength(1), MaxLength(255)] string project_name,
         CancellationToken cancellationToken = default)
@@ -97,9 +97,9 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the status change.</param>
     /// <returns>A task containing the archived project and change flag, or a structured error.</returns>
     [McpServerTool(Name = "archive_project", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectStatusResult>))]
-    [Description("Preserve the project and bindings but block ordinary context resolution.")]
+    [Description("Archive the selected project, preserving its files and bindings while blocking scoped memory operations. Obtain explicit user approval.")]
     public Task<CallToolResult> ArchiveProjectAsync(
-        [Description("Immutable project UUID in hyphenated form.")] string project_id,
+        [Description("Exact immutable project UUID from project discovery, in hyphenated form.")] string project_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.SetProjectStatusAsync(project_id, ProjectStatus.Archived, cancellationToken));
@@ -112,9 +112,9 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the status change.</param>
     /// <returns>A task containing the active project and change flag, or a structured error.</returns>
     [McpServerTool(Name = "reactivate_project", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectStatusResult>))]
-    [Description("Reactivate an explicitly selected archived project without changing its bindings.")]
+    [Description("Reactivate the selected archived project, retaining its files and bindings. Obtain explicit user approval.")]
     public Task<CallToolResult> ReactivateProjectAsync(
-        [Description("Immutable project UUID in hyphenated form.")] string project_id,
+        [Description("Exact immutable project UUID from project discovery, in hyphenated form.")] string project_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.SetProjectStatusAsync(project_id, ProjectStatus.Active, cancellationToken));
@@ -127,7 +127,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the route lookup.</param>
     /// <returns>A task containing the resolved project identity or a structured resolution error.</returns>
     [McpServerTool(Name = "resolve_context", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextResolutionResult>))]
-    [Description("Resolve an exact case-sensitive git:, chat: or local: ID. Git origin derivation and the no-remotes requirement for local: are client responsibilities.")]
+    [Description("Resolve an exact case-sensitive git:, chat: or local: ID to its active project. Does not create or bind a context. Git origin derivation and the no-remotes requirement for local: are client responsibilities.")]
     public Task<CallToolResult> ResolveContextAsync(
         [Description("Exact git:, chat: or local: key with 1-255 visible ASCII suffix characters."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         CancellationToken cancellationToken = default)
@@ -144,7 +144,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the binding query.</param>
     /// <returns>A task containing the binding page or a structured error, including archived projects.</returns>
     [McpServerTool(Name = "list_context_bindings", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextBindingListResult>))]
-    [Description("List exact context bindings globally or for an explicit project, including archived projects.")]
+    [Description("List exact context bindings globally or for an explicit project, including archived projects. Follow has_more for additional pages; does not select or change a binding.")]
     public Task<CallToolResult> ListContextBindingsAsync(
         [Description("Optional immutable project UUID; omit to include all projects.")] string? project_id = null,
         [Description("Number of bindings to skip."), Range(0, int.MaxValue)] int offset = 0,
@@ -162,10 +162,10 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the binding transaction.</param>
     /// <returns>A task containing the binding and change flag, or a structured validation or conflict error.</returns>
     [McpServerTool(Name = "bind_context", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextBindingResult>))]
-    [Description("Explicitly bind an exact context to an active project. Confirm an identical active binding; refuse a different owner. Use unbind then bind to move it.")]
+    [Description("With explicit user approval, bind an exact context to an active project. Confirm an identical active binding; refuse a different owner. Reassignment requires separate unbind then bind.")]
     public Task<CallToolResult> BindContextAsync(
-        [Description("Exact git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
-        [Description("Immutable UUID of the active target project.")] string project_id,
+        [Description("Exact case-sensitive git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("Exact immutable UUID of the active target project from project discovery.")] string project_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.BindAsync(context_id, project_id, cancellationToken));
@@ -178,9 +178,9 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the binding removal.</param>
     /// <returns>A task confirming binding removal or containing a structured error.</returns>
     [McpServerTool(Name = "unbind_context", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextUnbindingResult>))]
-    [Description("Remove only an explicit context binding, preserving its project and other bindings.")]
+    [Description("With explicit user approval, remove only the named context binding. Preserve its project, files and other bindings. Scoped operations through the removed binding stop working.")]
     public Task<CallToolResult> UnbindContextAsync(
-        [Description("Exact git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("Exact case-sensitive git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.UnbindAsync(context_id, cancellationToken));
@@ -193,8 +193,8 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">Cancellation between recoverable steps.</param>
     /// <returns>The deleted ID or a structured error.</returns>
     [McpServerTool(Name = "delete_project", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectDeletedResult>))]
-    [Description("Permanently delete this active or archived project, including all files and context bindings, in one call.")]
-    public Task<CallToolResult> DeleteProjectAsync([Description("Immutable project UUID in hyphenated form.")] string project_id, CancellationToken cancellationToken = default) =>
+    [Description("Permanently delete the selected active or archived project, including all files and context bindings, in one call. Obtain explicit approval for the exact project UUID; no server-side second confirmation.")]
+    public Task<CallToolResult> DeleteProjectAsync([Description("Exact immutable project UUID from project discovery, in hyphenated form.")] string project_id, CancellationToken cancellationToken = default) =>
         ExecuteAsync(() => deletion.DeleteAsync(project_id, cancellationToken));
 
     /// <summary>

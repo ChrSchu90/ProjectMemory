@@ -49,9 +49,9 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore files, 
     /// <param name="cancellationToken">Cancellation while routing and scanning.</param>
     /// <returns>The versioned page or safe error with matching JSON fallback.</returns>
     [McpServerTool(Name = "list_memories", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryListResult>))]
-    [Description("Recursively list exact Markdown paths in ordinal order. Check has_more for another page. Narrow the folder on SCAN_LIMIT.")]
+    [Description("Recursively list exact Markdown paths in ordinal order. Follow has_more with the next offset. Narrow the folder on SCAN_LIMIT; smaller pages alone do not avoid scan limits.")]
     public Task<CallToolResult> ListMemoriesAsync(
-        [Description("The exact bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact project-relative subtree, or empty for the project root."), MaxLength(1024)] string folder = "",
         [Description("Number of paths to skip."), Range(0, int.MaxValue)] int offset = 0,
         [Description("Page size from 1 through 200."), Range(1, 200)] int limit = 50,
@@ -71,29 +71,31 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore files, 
     /// <param name="cancellationToken">Request cancellation.</param>
     /// <returns>A versioned page or a typed error.</returns>
     [McpServerTool(Name = "search_memories", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemorySearchResult>))]
-    [Description("Search project Markdown. Defaults to every matching line for a case-insensitive literal. Use match for regex, files for globs, output for context, file paths, counts and paging.")]
+    [Description("Search eligible project Markdown using case-insensitive literal matching by default. Use match for regex, files for filters, and output for projections and paging. On scan limits or timeout, narrow scope or pattern; smaller output pages alone do not reduce scan pressure.")]
     public Task<CallToolResult> SearchMemoriesAsync(
-        [Description("The exact bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Nonblank pattern up to 512 UTF-16 units. Use regex escapes for multiline.")] string query,
-        [Description("Exact relative folder, empty for project root.")] string folder = "",
-        [Description("Exact .md path. Exclusive with folder and directory filters.")] string? file = null,
-        SearchMatch? match = null, SearchFiles? files = null, SearchOutput? output = null, CancellationToken cancellationToken = default) =>
+        [Description("Exact relative folder, empty for project root. Narrow this scope to reduce traversal.")] string folder = "",
+        [Description("Exact .md path, for example from list or search results. Exclusive with a nonempty folder and nondefault directory filters.")] string? file = null,
+        [Description("Pattern syntax, case, alternatives and other matching controls.")] SearchMatch? match = null,
+        [Description("Directory selection filters, including globs and maximum depth.")] SearchFiles? files = null,
+        [Description("Projection, context and result paging; not scan budgets.")] SearchOutput? output = null, CancellationToken cancellationToken = default) =>
         AdministrationTools.ExecuteAsync(() => search.RunAsync(context_id, new SearchRequest(query, folder, file, match ?? new(), files ?? new(), output ?? new()), cancellationToken), logger);
 
     /// <summary>
     /// Create a Markdown file exclusively at the exact project-relative path.
     /// </summary>
-    /// <param name="context_id">The exact bound git:, chat: or local: context ID.</param>
+    /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
     /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
-    /// <param name="content">Complete UTF-8 Markdown text, up to 1048576 bytes.</param>
+    /// <param name="content">Complete UTF-8 Markdown text without NUL characters, up to 1048576 bytes.</param>
     /// <param name="cancellationToken">Cancellation before access or commit.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "create_memory", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryChangeResult>))]
-    [Description("Create a Markdown file exclusively at the exact project-relative path.")]
+    [Description("Search for an existing note first. Create a Markdown file only at an absent exact project-relative path; ALREADY_EXISTS never overwrites the file.")]
     public Task<CallToolResult> CreateMemoryAsync(
-        [Description("The exact bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
-        [Description("Complete UTF-8 Markdown text, up to 1048576 bytes."), MaxLength(MemoryFileStore.MaximumBytes)] string content,
+        [Description("Complete UTF-8 Markdown text without NUL characters, up to 1048576 bytes."), MaxLength(MemoryFileStore.MaximumBytes)] string content,
         CancellationToken cancellationToken = default)
     {
         return AdministrationTools.ExecuteAsync(() => manager.RunAsync(context_id, ProjectAccess.Write, id => files.Write(id, path, content, null, cancellationToken), cancellationToken), logger);
@@ -102,19 +104,19 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore files, 
     /// <summary>
     /// Read the full file or a line range and return the hash of all original bytes.
     /// </summary>
-    /// <param name="context_id">The exact bound git:, chat: or local: context ID.</param>
+    /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
     /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
-    /// <param name="start_line">First LF-delimited line to return, starting at one.</param>
-    /// <param name="line_count">Maximum lines to return, including their original delimiters.</param>
+    /// <param name="start_line">First LF-delimited line to return, starting at one. Omit for a full read.</param>
+    /// <param name="line_count">Maximum lines to return, including original delimiters. Omit for a full read.</param>
     /// <param name="cancellationToken">Cancellation before access or commit.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "read_memory", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryReadResult>))]
-    [Description("Read the full file or a line range and return the hash of all original bytes.")]
+    [Description("Read complete Markdown by default, or a line range. The returned content_hash always covers the whole original file, not just the returned range. Obtain complete untruncated content before update_memory.")]
     public Task<CallToolResult> ReadMemoryAsync(
-        [Description("The exact bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
-        [Description("First LF-delimited line to return, starting at one."), Range(1, int.MaxValue)] int start_line = 1,
-        [Description("Maximum lines to return, including their original delimiters."), Range(1, MemoryFileStore.MaximumBytes + 1)] int line_count = MemoryFileStore.MaximumBytes + 1,
+        [Description("First LF-delimited line to return, starting at one. Omit for a full read."), Range(1, int.MaxValue)] int start_line = 1,
+        [Description("Maximum lines to return, including original delimiters. Omit for a full read."), Range(1, MemoryFileStore.MaximumBytes + 1)] int line_count = MemoryFileStore.MaximumBytes + 1,
         CancellationToken cancellationToken = default)
     {
         if (start_line < 1 || line_count is < 1 or > MemoryFileStore.MaximumBytes + 1)
@@ -125,19 +127,19 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore files, 
     /// <summary>
     /// Replace all content only if the current raw bytes match the expected hash.
     /// </summary>
-    /// <param name="context_id">The exact bound git:, chat: or local: context ID.</param>
+    /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
     /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
-    /// <param name="content">Complete UTF-8 Markdown text, up to 1048576 bytes.</param>
-    /// <param name="expected_content_hash">Whole-file SHA-256 as 64 hexadecimal digits.</param>
+    /// <param name="content">Complete UTF-8 Markdown text without NUL characters, up to 1048576 bytes.</param>
+    /// <param name="expected_content_hash">Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits.</param>
     /// <param name="cancellationToken">Cancellation before access or commit.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "update_memory", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryChangeResult>))]
-    [Description("Replace all content only if the current raw bytes match the expected hash.")]
+    [Description("Replace the entire Markdown note using whole-file SHA-256 CAS. Read the complete note first, preserve unrelated content and reread and reconcile on CONFLICT. Respect client approval requirements.")]
     public Task<CallToolResult> UpdateMemoryAsync(
-        [Description("The exact bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
-        [Description("Complete UTF-8 Markdown text, up to 1048576 bytes."), MaxLength(MemoryFileStore.MaximumBytes)] string content,
-        [Description("Whole-file SHA-256 as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
+        [Description("Complete UTF-8 Markdown text without NUL characters, up to 1048576 bytes."), MaxLength(MemoryFileStore.MaximumBytes)] string content,
+        [Description("Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
         CancellationToken cancellationToken = default)
     {
         if (!MemoryManager.ValidHash(expected_content_hash))
@@ -148,17 +150,17 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore files, 
     /// <summary>
     /// Delete only this Markdown file if its current raw bytes match the expected hash.
     /// </summary>
-    /// <param name="context_id">The exact bound git:, chat: or local: context ID.</param>
+    /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
     /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
-    /// <param name="expected_content_hash">Whole-file SHA-256 as 64 hexadecimal digits.</param>
+    /// <param name="expected_content_hash">Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits.</param>
     /// <param name="cancellationToken">Cancellation before access or commit.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "delete_memory", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryChangeResult>))]
-    [Description("Delete only this Markdown file if its current raw bytes match the expected hash.")]
+    [Description("Permanently delete only the named Markdown note using its current whole-file SHA-256. Obtain explicit target-specific user approval and reconcile conflicts before retrying.")]
     public Task<CallToolResult> DeleteMemoryAsync(
-        [Description("The exact bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
-        [Description("Whole-file SHA-256 as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
+        [Description("Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
         CancellationToken cancellationToken = default)
     {
         if (!MemoryManager.ValidHash(expected_content_hash))

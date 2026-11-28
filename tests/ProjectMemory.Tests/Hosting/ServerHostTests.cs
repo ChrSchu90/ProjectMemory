@@ -44,10 +44,10 @@ public sealed class ServerHostTests : ServerHostTestBase
     #region Tests
 
     /// <summary>
-    /// Verifies that MCP initializes and lists no unimplemented tools with optional auth enabled or disabled.
+    /// Verifies that MCP initializes with server instructions and lists the implemented tools with optional auth enabled or disabled.
     /// </summary>
     /// <param name="token">The optional bearer token used by the server and client.</param>
-    /// <returns>A task that completes when the test has verified that MCP initializes and lists no unimplemented tools with optional auth enabled or disabled.</returns>
+    /// <returns>A task that completes after verifying initialization instructions and tool discovery.</returns>
     [TestMethod]
     [DataRow(null)]
     [DataRow("")]
@@ -62,6 +62,12 @@ public sealed class ServerHostTests : ServerHostTestBase
         var result = await ReadResultAsync(init);
         Assert.AreEqual("ProjectMemory", result.GetProperty("serverInfo").GetProperty("name").GetString());
         Assert.AreEqual("2025-11-25", result.GetProperty("protocolVersion").GetString());
+        var instructions = result.GetProperty("instructions").GetString()!;
+        Assert.IsTrue(instructions.Contains("exact bound context_id", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("read the complete note", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("expected_content_hash", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("Verify uncertain mutation outcomes", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("explicit user approval", StringComparison.Ordinal));
         Assert.IsTrue(result.GetProperty("capabilities").TryGetProperty("tools", out _));
         using var notification = await SendAsync(client, """{"jsonrpc":"2.0","method":"notifications/initialized"}""");
         Assert.AreEqual(HttpStatusCode.Accepted, notification.StatusCode);
@@ -401,6 +407,7 @@ public sealed class ServerHostTests : ServerHostTestBase
 
         foreach (var tool in tools.EnumerateArray())
         {
+            Assert.IsFalse(string.IsNullOrWhiteSpace(tool.GetProperty("description").GetString()));
             Assert.IsTrue(tool.TryGetProperty("outputSchema", out _));
             Assert.AreEqual(tool.GetProperty("name").GetString() is "unbind_context" or "update_memory" or "delete_memory" or "delete_project", tool.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());
             var output = tool.GetProperty("outputSchema");
@@ -428,6 +435,32 @@ public sealed class ServerHostTests : ServerHostTestBase
             Assert.IsFalse(data.GetProperty("additionalProperties").GetBoolean());
             Assert.IsFalse(output.GetProperty("properties").GetProperty("error").GetProperty("additionalProperties").GetBoolean());
             var input = tool.GetProperty("inputSchema");
+            var description = tool.GetProperty("description").GetString()!;
+            var properties = input.GetProperty("properties");
+            switch (tool.GetProperty("name").GetString())
+            {
+                case "create_memory":
+                    Assert.IsTrue(description.Contains("ALREADY_EXISTS", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("content").GetProperty("description").GetString()!.Contains("without NUL", StringComparison.Ordinal));
+                    break;
+                case "read_memory":
+                    Assert.IsTrue(description.Contains("whole original file", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("untruncated", StringComparison.Ordinal));
+                    break;
+                case "update_memory":
+                    Assert.IsTrue(description.Contains("preserve unrelated content", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("expected_content_hash").GetProperty("description").GetString()!.Contains("read_memory", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("content").GetProperty("description").GetString()!.Contains("without NUL", StringComparison.Ordinal));
+                    break;
+                case "search_memories":
+                    Assert.IsTrue(description.Contains("smaller output pages", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("output").GetProperty("description").GetString()!.Contains("not scan budgets", StringComparison.Ordinal));
+                    break;
+                case "delete_project":
+                    Assert.IsTrue(description.Contains("no server-side second confirmation", StringComparison.Ordinal));
+                    break;
+            }
+
             var required = tool.GetProperty("name").GetString() switch
             {
                 "create_memory" => new[] { "context_id", "path", "content" },
