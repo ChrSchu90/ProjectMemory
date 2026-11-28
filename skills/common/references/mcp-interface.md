@@ -33,14 +33,25 @@ All six require the same exact, already bound `context_id` for the active projec
 | --- | --- | --- | --- |
 | `list_memories` | `context_id` | `folder=""`, `offset=0`, `limit=50` | List exact paths recursively in ordinal order. Page size 1-200. |
 | `search_memories` | `context_id`, `query` | `folder=""`, `file`, `match`, `files`, `output` | Bounded lexical search with typed options. |
-| `read_memory` | `context_id`, `path` | `start_line=1`, `line_count=1048577` | Read full text by default, or a 1-based line range; always hash the entire original file. |
+| `read_memory` | `context_id`, `path` | `start_line=1`, `line_count=1048577`, `byte_offset=null`, `max_bytes=null` | Read full text by default, or a 1-based LF-delimited line range with optional UTF-8 byte pagination; always hash the entire original file. |
 | `create_memory` | `context_id`, `expected_project_id`, `path`, `content` | None | Exclusively create an absent Markdown file. |
 | `update_memory` | `context_id`, `expected_project_id`, `path`, `content`, `expected_content_hash` | None | Replace the **entire** file using SHA-256 CAS. |
 | `delete_memory` | `context_id`, `expected_project_id`, `path`, `expected_content_hash` | None | Delete only the named file using SHA-256 CAS; requires user approval. |
 
 `path` is an exact project-relative, forward-slash-separated `.md` path, not a UUID, title, permalink, host path, or absolute project root. File paths have at most 16 components and 1,024 UTF-8 bytes overall; individual components have additional restrictions. New and replacement Markdown content is at most 1,048,576 UTF-8 bytes and must not contain NUL (U+0000) characters. The expected hash is the complete raw file's SHA-256 digest, exactly 64 hexadecimal digits; use the returned hash rather than re-encoding or hashing a trimmed excerpt.
 
-For `list_memories`, handle the `has_more` flag by following pages as needed, requiring the same `project_id` across related pages. A line-range `read_memory` returns the full-file hash but may omit content; a client can also truncate a full response. Do not attempt a full-file update unless you have the entire content corresponding to the hash. Prefer the default full-file read for updates (omit both range options); if collecting consecutive ranges is necessary, establish completeness and require the same project UUID and full-file hash across every range.
+For `list_memories`, handle the `has_more` flag by following pages as needed, requiring the same `project_id` across related pages.
+
+### Read extents and optional pagination
+
+`read_memory(context_id, path)` returns the entire note up to the existing 1 MiB file limit. There is **no additional default read limit**. Line selection uses 1-based `start_line` (1 through 2147483647) and `line_count` (1 through 1048577) with LF delimiters, preserving original line endings. The optional byte controls apply within that selected range:
+
+- `byte_offset`: absolute zero-based offset in the original UTF-8 file, not relative to the selected line range and not a character or token index. Omit or use null to begin at the selected range's start. An explicit offset must be within the selected range, including its end, and at a UTF-8 code point boundary (0 through 1048576). Otherwise the call fails with `INVALID_ARGUMENT`.
+- `max_bytes`: maximum original UTF-8 bytes to return (4 through 1048576). Omit or use null to read the remaining selected range without an additional limit. This bounds content bytes, not JSON serialization, transport size or model tokens. A page may contain fewer bytes to avoid splitting a UTF-8 code point.
+
+Every successful read includes the whole-file `content_hash`, `total_bytes` (original file length), `byte_offset` (actual page start), `returned_bytes` (UTF-8 byte length of `content`), `is_complete` (this response covers all original bytes), and `next_byte_offset` (the next absolute offset within the selected range, or null at range end). The whole-file hash and size include any UTF-8 BOM. Concatenate pages without trimming or adding delimiters; even a CRLF pair can span pages. A read at the end of a range, or a line range starting beyond the file, returns empty content at the applicable end offset. An empty file is complete with zero returned bytes. A final partial page can have `next_byte_offset=null` and `is_complete=false`.
+
+For continuation, keep the exact context, path and original line selection; use the returned `next_byte_offset` as `byte_offset`. Choose a smaller `max_bytes` if a client truncates the response. Each call reads the current file, not a server-side snapshot. Require the same project UUID, path, hash and total byte size, with no gaps or overlaps. For a full-file update, prefer an untruncated default read or assemble every byte from offset zero through `total_bytes`. See [Note operations](notes.md) for safe recovery and completeness checks.
 
 ## Nine administrative tools
 
@@ -65,7 +76,7 @@ For `list_memories`, handle the `has_more` flag by following pages as needed, re
 The code declares these exact snake_case success field groups:
 
 - `list_memories`: `data.project_id`, `paths` (string array), `offset`, `limit`, `has_more`.
-- `read_memory`: `data.project_id`, `path`, `content_hash`, `content`.
+- `read_memory`: `data.project_id`, `path`, `content_hash`, `content`, `total_bytes`, `byte_offset`, `returned_bytes`, `is_complete`, `next_byte_offset` (integer or null).
 - `create_memory`, `update_memory`, `delete_memory`: `data.project_id`, `path`, `content_hash`.
 - `search_memories`: `data.project_id`, `view`, `matches`, `files`, `counts`, `context`, `offset`, `limit`, `has_more`, `limited_by_request`. See [Search](search.md) for nested records.
 - `list_projects`: `data.projects`, `offset`, `limit`, `has_more`. Each project has `project_id`, `project_name`, `status` (`active` or `archived`).

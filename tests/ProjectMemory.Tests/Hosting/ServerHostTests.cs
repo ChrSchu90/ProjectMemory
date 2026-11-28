@@ -65,6 +65,8 @@ public sealed class ServerHostTests : ServerHostTestBase
         var instructions = result.GetProperty("instructions").GetString()!;
         Assert.IsTrue(instructions.Contains("exact bound context_id", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("read the complete note", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("next_byte_offset", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("is_complete", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("expected_content_hash", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("expected_project_id", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));
@@ -424,7 +426,7 @@ public sealed class ServerHostTests : ServerHostTestBase
                 "list_context_bindings" => new[] { "bindings", "offset", "limit", "has_more" },
                 "bind_context" => new[] { "context_id", "project_id", "changed" },
                 "create_memory" or "update_memory" or "delete_memory" => new[] { "project_id", "path", "content_hash" },
-                "read_memory" => new[] { "project_id", "path", "content_hash", "content" },
+                "read_memory" => new[] { "project_id", "path", "content_hash", "content", "total_bytes", "byte_offset", "returned_bytes", "is_complete", "next_byte_offset" },
                 "list_memories" => new[] { "project_id", "paths", "offset", "limit", "has_more" },
                 "search_memories" => new[] { "project_id", "view", "matches", "files", "counts", "context", "offset", "limit", "has_more", "limited_by_request" },
                 "delete_project" => new[] { "project_id" },
@@ -448,6 +450,12 @@ public sealed class ServerHostTests : ServerHostTestBase
                 case "read_memory":
                     Assert.IsTrue(description.Contains("whole original file", StringComparison.Ordinal));
                     Assert.IsTrue(description.Contains("untruncated", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("next_byte_offset", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("is_complete", StringComparison.Ordinal));
+                    CollectionAssert.AreEquivalent(new[] { "context_id", "path", "start_line", "line_count", "byte_offset", "max_bytes" }, properties.EnumerateObject().Select(property => property.Name).ToArray());
+                    CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+                    Assert.IsTrue(properties.GetProperty("max_bytes").GetProperty("description").GetString()!.Contains("no additional limit", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("byte_offset").GetProperty("description").GetString()!.Contains("next_byte_offset", StringComparison.Ordinal));
                     break;
                 case "update_memory":
                     Assert.IsTrue(description.Contains("preserve unrelated content", StringComparison.Ordinal));

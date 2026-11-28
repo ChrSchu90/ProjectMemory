@@ -62,25 +62,41 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         => path.EndsWith(".md", StringComparison.Ordinal) && ValidRelativePath(path, 16);
 
     /// <summary>
-    /// Reads full UTF-8 text or a bounded line range and hashes all raw bytes.
+    /// Reads full UTF-8 text or a line range with optional byte pagination and hashes all raw bytes.
     /// </summary>
     /// <param name="id">The revalidated active project ID.</param>
     /// <param name="path">The validated memory address.</param>
     /// <param name="startLine">The first requested line, counting from one.</param>
     /// <param name="lineCount">The maximum number of lines to return.</param>
-    /// <returns>The selected text, address and whole-file hash.</returns>
-    internal MemoryReadResult Read(Guid id, string path, int startLine, int lineCount)
+    /// <param name="byteOffset">Absolute UTF-8 byte offset within the requested range, or null to start at its beginning.</param>
+    /// <param name="maxBytes">Maximum returned UTF-8 bytes (4 through MaximumBytes), or null for the remaining range.</param>
+    /// <returns>The selected text, read extent, address and whole-file hash.</returns>
+    internal MemoryReadResult Read(Guid id, string path, int startLine, int lineCount, int? byteOffset = null, int? maxBytes = null)
     {
         var file = MemoryPath(id, path, create: false);
         RequireFile(file);
         using var stream = OpenRead(file);
         checkpoint?.Invoke(LifecycleCheckpoint.Reading);
         var bytes = ReadBytes(stream);
-        var text = Decode(bytes);
+        RequireValidUtf8(bytes);
 
-        var start = SkipLines(text, 0, startLine - 1);
-        var end = SkipLines(text, start, lineCount);
-        return new MemoryReadResult(id, path, Hash(bytes), text[start..end]);
+        // LF is a single byte in valid UTF-8, so line and page boundaries share raw byte coordinates.
+        var start = SkipLines(bytes, 0, startLine - 1);
+        var end = SkipLines(bytes, start, lineCount);
+        var offset = byteOffset ?? start;
+        if (offset < start || offset > end || !IsUtf8Boundary(bytes, offset))
+            throw new MemoryFileException("INVALID_ARGUMENT");
+
+        var pageEnd = maxBytes.HasValue ? Math.Min(end, offset + maxBytes.Value) : end;
+        // A validated budget of at least four bytes can always accommodate one UTF-8 code point.
+        while (!IsUtf8Boundary(bytes, pageEnd))
+        {
+            pageEnd--;
+        }
+
+        var returnedBytes = pageEnd - offset;
+        return new MemoryReadResult(id, path, Hash(bytes), Utf8.GetString(bytes, offset, returnedBytes), bytes.Length, offset, returnedBytes,
+            offset == 0 && pageEnd == bytes.Length, pageEnd < end ? pageEnd : null);
     }
 
     /// <summary>
@@ -552,11 +568,12 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             throw new MemoryFileException("CONFLICT");
     }
 
-    private static string Decode(byte[] bytes)
+    private static void RequireValidUtf8(byte[] bytes)
     {
         try
         {
-            return Utf8.GetString(bytes);
+            // Validate even the bytes outside the returned page, as for a complete read.
+            Utf8.GetCharCount(bytes);
         }
         catch (DecoderFallbackException)
         {
@@ -568,12 +585,14 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private static int SkipLines(string text, int index, int count)
+    private static bool IsUtf8Boundary(byte[] bytes, int index) => index == bytes.Length || (bytes[index] & 0xc0) != 0x80;
+
+    private static int SkipLines(byte[] bytes, int index, int count)
     {
-        while (count-- > 0 && index < text.Length)
+        while (count-- > 0 && index < bytes.Length)
         {
-            var next = text.IndexOf('\n', index);
-            index = next < 0 ? text.Length : next + 1;
+            var next = Array.IndexOf(bytes, (byte)'\n', index);
+            index = next < 0 ? bytes.Length : next + 1;
         }
 
         return index;

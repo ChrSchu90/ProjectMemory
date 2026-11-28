@@ -105,26 +105,30 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     }
 
     /// <summary>
-    /// Read the full file or a line range and return the hash of all original bytes.
+    /// Read the full file or a line range with optional byte pagination and return the hash of all original bytes.
     /// </summary>
     /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
     /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
     /// <param name="start_line">First LF-delimited line to return, starting at one. Omit for a full read.</param>
-    /// <param name="line_count">Maximum lines to return, including original delimiters. Omit for a full read.</param>
-    /// <param name="cancellationToken">Cancellation before access or commit.</param>
+    /// <param name="line_count">Maximum LF-delimited lines in the selected range, including original delimiters.</param>
+    /// <param name="byte_offset">Zero-based absolute UTF-8 byte offset within the selected range, or null for its start.</param>
+    /// <param name="max_bytes">Maximum returned UTF-8 content bytes, or null for the remaining range. This is not a serialized response limit.</param>
+    /// <param name="cancellationToken">Cancellation before access.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "read_memory", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryReadResult>))]
-    [Description("Return the resolved project UUID and read complete Markdown by default, or a line range. The returned content_hash always covers the whole original file, not just the returned range. Obtain complete untruncated content before update_memory.")]
+    [Description("Read the complete Markdown file by default, or select a line range and optionally limit UTF-8 bytes with max_bytes. Follow next_byte_offset using the same line range; verify project_id, path, content_hash and contiguous offsets. The hash covers the whole original file. is_complete describes this response only; obtain complete untruncated content before update_memory.")]
     public Task<CallToolResult> ReadMemoryAsync(
         [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
         [Description("First LF-delimited line to return, starting at one. Omit for a full read."), Range(1, int.MaxValue)] int start_line = 1,
-        [Description("Maximum lines to return, including original delimiters. Omit for a full read."), Range(1, MemoryFileStore.MaximumBytes + 1)] int line_count = MemoryFileStore.MaximumBytes + 1,
+        [Description("Maximum LF-delimited lines in the selected range, including original delimiters. Omit to include all remaining lines."), Range(1, MemoryFileStore.MaximumBytes + 1)] int line_count = MemoryFileStore.MaximumBytes + 1,
+        [Description("Absolute zero-based UTF-8 byte offset within the selected range, on a code point boundary. Use next_byte_offset to continue; omit to begin at the range start."), Range(0, MemoryFileStore.MaximumBytes)] int? byte_offset = null,
+        [Description("Maximum UTF-8 bytes of returned content, from 4 through 1048576. Omit for no additional limit. Does not bound JSON or transport size."), Range(4, MemoryFileStore.MaximumBytes)] int? max_bytes = null,
         CancellationToken cancellationToken = default)
     {
-        if (start_line < 1 || line_count is < 1 or > MemoryFileStore.MaximumBytes + 1)
+        if (start_line < 1 || line_count is < 1 or > MemoryFileStore.MaximumBytes + 1 || byte_offset is < 0 or > MemoryFileStore.MaximumBytes || max_bytes is < 4 or > MemoryFileStore.MaximumBytes)
             return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryReadResult>.Failure("INVALID_ARGUMENT")), logger);
-        return AdministrationTools.ExecuteAsync(() => manager.RunAsync(context_id, id => storeFiles.Read(id, path, start_line, line_count), cancellationToken), logger);
+        return AdministrationTools.ExecuteAsync(() => manager.RunAsync(context_id, id => storeFiles.Read(id, path, start_line, line_count, byte_offset, max_bytes), cancellationToken), logger);
     }
 
     /// <summary>
@@ -191,13 +195,23 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
 internal sealed record MemoryChangeResult(Guid ProjectId, string Path, string ContentHash);
 
 /// <summary>
-/// Contains a full or targeted read of a Markdown file.
+/// Contains a full or targeted read of a Markdown file with its exact raw-byte extent.
 /// </summary>
 /// <param name="ProjectId">The revalidated project UUID.</param>
 /// <param name="Path">The exact project-relative path.</param>
 /// <param name="ContentHash">SHA-256 of the complete original bytes.</param>
-/// <param name="Content">The requested text with original line endings.</param>
-internal sealed record MemoryReadResult(Guid ProjectId, string Path, string ContentHash, string Content);
+/// <param name="Content">The returned text with original bytes preserved when encoded as UTF-8.</param>
+/// <param name="TotalBytes">The complete original file size in bytes.</param>
+/// <param name="ByteOffset">The absolute zero-based start offset of this response.</param>
+/// <param name="ReturnedBytes">The UTF-8 byte length of Content.</param>
+/// <param name="IsComplete">Whether this response covers all bytes of the file, not just the selected range.</param>
+/// <param name="NextByteOffset">The next absolute byte offset within the selected range, or null when that range ends.</param>
+internal sealed record MemoryReadResult(Guid ProjectId, string Path, string ContentHash, string Content,
+    [property: Description("Complete original file size in bytes.")] int TotalBytes,
+    [property: Description("Absolute zero-based UTF-8 start offset of this response.")] int ByteOffset,
+    [property: Description("UTF-8 byte length of returned content.")] int ReturnedBytes,
+    [property: Description("True only if this response contains all original file bytes.")] bool IsComplete,
+    [property: Description("Absolute next byte offset within the selected range, or null at range end. Null alone does not establish a full-file read.")] int? NextByteOffset);
 
 /// <summary>A live page of project-relative Markdown addresses.</summary>
 /// <param name="ProjectId">The revalidated project UUID.</param>

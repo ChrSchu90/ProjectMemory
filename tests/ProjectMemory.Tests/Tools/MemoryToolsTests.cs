@@ -341,6 +341,24 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         Assert.AreEqual(id, ProjectIdFrom(targeted));
         Assert.AreEqual("twö\n", targeted.GetProperty("data").GetProperty("content").GetString());
         Assert.AreEqual(Hash(raw), HashFrom(targeted));
+        var targetedData = targeted.GetProperty("data");
+        Assert.AreEqual(raw.Length, targetedData.GetProperty("total_bytes").GetInt32());
+        Assert.AreEqual(Encoding.UTF8.GetByteCount("\ufeffone\r\n"), targetedData.GetProperty("byte_offset").GetInt32());
+        Assert.AreEqual(Encoding.UTF8.GetByteCount("twö\n"), targetedData.GetProperty("returned_bytes").GetInt32());
+        Assert.IsFalse(targetedData.GetProperty("is_complete").GetBoolean());
+        Assert.AreEqual(JsonValueKind.Null, targetedData.GetProperty("next_byte_offset").ValueKind);
+        var range = new { context_id = "local:alias", path = Note, start_line = 2, line_count = 1, max_bytes = 4 };
+        var firstPage = (await CallToolAsync(client, "read_memory", range)).GetProperty("data");
+        Assert.AreEqual("twö", firstPage.GetProperty("content").GetString());
+        Assert.AreEqual(4, firstPage.GetProperty("returned_bytes").GetInt32());
+        var nextOffset = firstPage.GetProperty("next_byte_offset").GetInt32();
+        Assert.AreEqual(targetedData.GetProperty("byte_offset").GetInt32() + 4, nextOffset);
+        var lastPage = (await CallToolAsync(client, "read_memory", new { range.context_id, range.path, range.start_line, range.line_count, range.max_bytes, byte_offset = nextOffset })).GetProperty("data");
+        Assert.AreEqual("\n", lastPage.GetProperty("content").GetString());
+        Assert.AreEqual(1, lastPage.GetProperty("returned_bytes").GetInt32());
+        Assert.IsFalse(lastPage.GetProperty("is_complete").GetBoolean());
+        Assert.AreEqual(JsonValueKind.Null, lastPage.GetProperty("next_byte_offset").ValueKind);
+        await CallToolAsync(client, "read_memory", new { range.context_id, range.path, range.start_line, range.line_count, range.max_bytes, byte_offset = 0 }, error: "INVALID_ARGUMENT");
         var full = await CallToolAsync(client, "read_memory", args);
         Assert.AreEqual(id, ProjectIdFrom(full));
         Assert.AreEqual(Encoding.UTF8.GetString(raw), full.GetProperty("data").GetProperty("content").GetString());
@@ -367,6 +385,100 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Root, "projects", id)));
         Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Root, "quarantine", id)));
         Assert.AreEqual("sibling", await File.ReadAllTextAsync(Path.Combine(fixture.Root, "projects", sibling, Note)));
+    }
+
+    /// <summary>
+    /// Verifies that default reads return all bytes and explicit pagination reconstructs the exact file through the MCP result and text fallback.
+    /// </summary>
+    /// <returns>A task that completes after verifying the read extents and reconstructed content.</returns>
+    [TestMethod]
+    public async Task ReadMemorySupportsOptionalBytePages()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+        var id = await ProjectAsync(client, Context);
+        var args = new { context_id = Context, path = Note };
+        var content = new string('x', 32766) + "🌍\r\n" + new string('y', 32766) + "ä\nlast";
+        var raw = Encoding.UTF8.GetBytes(content);
+        var hash = await CreateAsync(client, Context, id, content);
+        var full = (await CallToolAsync(client, "read_memory", args)).GetProperty("data");
+        Assert.AreEqual(content, full.GetProperty("content").GetString());
+        Assert.AreEqual(raw.Length, full.GetProperty("total_bytes").GetInt32());
+        Assert.AreEqual(raw.Length, full.GetProperty("returned_bytes").GetInt32());
+        Assert.AreEqual(0, full.GetProperty("byte_offset").GetInt32());
+        Assert.IsTrue(full.GetProperty("is_complete").GetBoolean());
+        Assert.AreEqual(JsonValueKind.Null, full.GetProperty("next_byte_offset").ValueKind);
+        var explicitlyUnlimited = (await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = (int?)null, max_bytes = (int?)null })).GetProperty("data");
+        Assert.IsTrue(JsonElement.DeepEquals(full, explicitlyUnlimited));
+
+        const int budget = 32768;
+        var page = await CallToolAsync(client, "read_memory", new { args.context_id, args.path, max_bytes = budget });
+        Assert.AreEqual(32766, page.GetProperty("data").GetProperty("next_byte_offset").GetInt32());
+        var offset = 0;
+        var assembled = new StringBuilder();
+        while (true)
+        {
+            var data = page.GetProperty("data");
+            Assert.AreEqual(id, ProjectIdFrom(page));
+            Assert.AreEqual(Note, data.GetProperty("path").GetString());
+            Assert.AreEqual(hash, HashFrom(page));
+            Assert.AreEqual(raw.Length, data.GetProperty("total_bytes").GetInt32());
+            Assert.AreEqual(offset, data.GetProperty("byte_offset").GetInt32());
+            Assert.IsFalse(data.GetProperty("is_complete").GetBoolean());
+            var chunk = data.GetProperty("content").GetString()!;
+            var count = data.GetProperty("returned_bytes").GetInt32();
+            Assert.IsTrue(count > 0 && count <= budget);
+            CollectionAssert.AreEqual(raw.AsSpan(offset, count).ToArray(), Encoding.UTF8.GetBytes(chunk));
+            assembled.Append(chunk);
+            offset += count;
+            var next = data.GetProperty("next_byte_offset");
+            if (next.ValueKind == JsonValueKind.Null)
+                break;
+
+            Assert.AreEqual(offset, next.GetInt32());
+            Assert.IsTrue(offset < raw.Length);
+            page = await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = next.GetInt32(), max_bytes = budget });
+        }
+
+        Assert.AreEqual(raw.Length, offset);
+        Assert.AreEqual(content, assembled.ToString());
+        Assert.AreEqual(hash, Hash(Encoding.UTF8.GetBytes(assembled.ToString())));
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = 32767, max_bytes = budget }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = raw.Length + 1 }, error: "INVALID_ARGUMENT");
+    }
+
+    /// <summary>
+    /// Verifies that consecutive pages expose changed whole-file hashes and changed project identities instead of representing a stable snapshot.
+    /// </summary>
+    /// <returns>A task that completes after verifying file changes and explicit reassignment between reads.</returns>
+    [TestMethod]
+    public async Task ReadPagesExposeChangesBetweenRequests()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+        const string otherContext = "local:Other";
+        const string original = "head\noriginal";
+        const string changed = "head\nchanged!";
+        var first = await ProjectAsync(client, Context);
+        var second = await ProjectAsync(client, otherContext);
+        await CreateAsync(client, Context, first, original);
+        await CreateAsync(client, otherContext, second, changed);
+        var args = new { context_id = Context, path = Note, max_bytes = 5 };
+        var initial = await CallToolAsync(client, "read_memory", args);
+        var next = initial.GetProperty("data").GetProperty("next_byte_offset").GetInt32();
+        Assert.AreEqual(5, next);
+        Assert.AreEqual(first, ProjectIdFrom(initial));
+        var updated = await CallToolAsync(client, "update_memory", new { args.context_id, expected_project_id = first, args.path, content = changed, expected_content_hash = HashFrom(initial) });
+        var continuation = await CallToolAsync(client, "read_memory", new { args.context_id, args.path, args.max_bytes, byte_offset = next });
+        Assert.AreEqual(first, ProjectIdFrom(continuation));
+        Assert.AreNotEqual(HashFrom(initial), HashFrom(continuation));
+        Assert.AreEqual(HashFrom(updated), HashFrom(continuation));
+        Assert.AreEqual("chang", continuation.GetProperty("data").GetProperty("content").GetString());
+        await CallToolAsync(client, "unbind_context", new { args.context_id });
+        await CallToolAsync(client, "bind_context", new { args.context_id, project_id = second });
+        var reassigned = await CallToolAsync(client, "read_memory", new { args.context_id, args.path, args.max_bytes, byte_offset = next });
+        Assert.AreEqual(second, ProjectIdFrom(reassigned));
+        Assert.AreEqual(HashFrom(continuation), HashFrom(reassigned));
     }
 
     /// <summary>
@@ -954,6 +1066,15 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, start_line = 0 }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, line_count = 1.5 }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, line_count = 0 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, max_bytes = 0 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, max_bytes = 3 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, max_bytes = MemoryFileStore.MaximumBytes + 1 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, max_bytes = 4.5 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, max_bytes = "4" }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = -1 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = MemoryFileStore.MaximumBytes + 1 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = 1.5 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = "0" }, error: "INVALID_ARGUMENT");
         Assert.IsFalse(Directory.Exists(Path.Combine(host.Root, "projects")));
         await CallToolAsync(client, "delete_project", new { project_id = id });
         Assert.AreEqual(0L, Scalar(host.Root, "SELECT COUNT(*) FROM ProjectRoutings"));

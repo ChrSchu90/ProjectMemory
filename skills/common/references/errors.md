@@ -29,7 +29,7 @@ This is an **illustrative documented error shape**, not a recorded invocation. D
 | `PROJECT_ARCHIVED` | Ordinary memory operations disabled; reactivation requires approval. |
 | `PROJECT_BLOCKED` | Project deletion is pending; stop ordinary operations. |
 | `RECOVERY_REQUIRED` | Deletion recovery remains blocked; refer to operator. |
-| `INVALID_ARGUMENT` | Invalid or incompatible tool parameters; correct against the documented schema. |
+| `INVALID_ARGUMENT` | Invalid or incompatible tool parameters; correct against the documented schema. For read continuations, use the returned byte offset and the original line range. |
 | `ALREADY_EXISTS` | Creation/name collision; inspect the exact target and reconcile instead of overwriting. |
 | `CONFLICT` | Current file hash or state differs; read current state and reconcile before safe retry. |
 | `INVALID_PATH` | Invalid exact project-relative Markdown path; correct deliberately. |

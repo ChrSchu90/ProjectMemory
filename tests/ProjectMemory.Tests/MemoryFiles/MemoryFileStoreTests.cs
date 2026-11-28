@@ -443,15 +443,176 @@ public sealed class MemoryFileStoreTests
         var limit = new string('ä', MemoryFileStore.MaximumBytes / 2);
         var created = _store.Write(_project, PathInProject, limit, null, default);
         Assert.AreEqual(MemoryFileStore.MaximumBytes, new FileInfo(file).Length);
+        var full = _store.Read(_project, PathInProject, 1, int.MaxValue);
+        Assert.AreEqual(limit, full.Content);
+        Assert.AreEqual(MemoryFileStore.MaximumBytes, full.TotalBytes);
+        Assert.AreEqual(MemoryFileStore.MaximumBytes, full.ReturnedBytes);
+        Assert.IsTrue(full.IsComplete);
+        Assert.IsNull(full.NextByteOffset);
         Refused(() => _store.Write(_project, PathInProject, limit + "a", created.ContentHash, default), "CONTENT_TOO_LARGE");
         File.AppendAllText(file, "a");
         Refused(() => _store.Read(_project, PathInProject, 1, 1), "CONTENT_TOO_LARGE");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), "CONTENT_TOO_LARGE");
+        File.WriteAllBytes(file, [(byte)'a', (byte)'b', (byte)'c', (byte)'\n', 0xff]);
+        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), "INVALID_ENCODING");
         File.WriteAllBytes(file, [0xff]);
         Refused(() => _store.Read(_project, PathInProject, 1, 1), "INVALID_ENCODING");
         _store.Delete(_project, PathInProject, Convert.ToHexStringLower(SHA256.HashData(new byte[] { 0xff })), default);
         Assert.IsFalse(File.Exists(file));
         Assert.IsFalse(MemoryFileStore.ValidPath(new string('ä', 127) + ".md"));
         Assert.IsFalse(MemoryFileStore.ValidPath(string.Concat(Enumerable.Repeat("a/", 16)) + "b.md"));
+    }
+
+    /// <summary>
+    /// Verifies that byte pages cover the original UTF-8 bytes exactly, including BOM, delimiters and legacy NUL content.
+    /// </summary>
+    /// <param name="budget">The requested maximum UTF-8 content bytes per page.</param>
+    [TestMethod]
+    [DataRow(4)]
+    [DataRow(5)]
+    [DataRow(7)]
+    [DataRow(32)]
+    public void BytePagesReassembleOriginalBytes(int budget)
+    {
+        const string content = "\ufeffA\r\nä🌍\n漢字\rLast\0";
+        var raw = Encoding.UTF8.GetBytes(content);
+        File.WriteAllBytes(Path.Combine(_parent, "file.md"), raw);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(raw));
+        var assembled = new StringBuilder();
+        var offset = 0;
+        while (offset < raw.Length)
+        {
+            var page = _store.Read(_project, PathInProject, 1, int.MaxValue, offset, budget);
+            Assert.AreEqual(_project, page.ProjectId);
+            Assert.AreEqual(PathInProject, page.Path);
+            Assert.AreEqual(hash, page.ContentHash);
+            Assert.AreEqual(raw.Length, page.TotalBytes);
+            Assert.AreEqual(offset, page.ByteOffset);
+            Assert.IsTrue(page.ReturnedBytes > 0 && page.ReturnedBytes <= budget);
+            var bytes = Encoding.UTF8.GetBytes(page.Content);
+            Assert.AreEqual(page.ReturnedBytes, bytes.Length);
+            CollectionAssert.AreEqual(raw.AsSpan(offset, page.ReturnedBytes).ToArray(), bytes);
+            assembled.Append(page.Content);
+            var end = offset + page.ReturnedBytes;
+            Assert.AreEqual(offset == 0 && end == raw.Length, page.IsComplete);
+            Assert.AreEqual<int?>(end < raw.Length ? end : null, page.NextByteOffset);
+            offset = end;
+        }
+
+        CollectionAssert.AreEqual(raw, Encoding.UTF8.GetBytes(assembled.ToString()));
+        Assert.AreEqual(hash, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(assembled.ToString()))));
+    }
+
+    /// <summary>
+    /// Verifies that explicit byte pagination handles a long single line without imposing a default response limit.
+    /// </summary>
+    [TestMethod]
+    public void LongSingleLineCanBeReadFullyOrInPages()
+    {
+        var content = new string('a', 32766) + "🌍" + new string('ä', 32768);
+        var raw = Encoding.UTF8.GetBytes(content);
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var full = _store.Read(_project, PathInProject, 1, int.MaxValue);
+        Assert.AreEqual(content, full.Content);
+        Assert.AreEqual(created.ContentHash, full.ContentHash);
+        Assert.AreEqual(raw.Length, full.TotalBytes);
+        Assert.AreEqual(raw.Length, full.ReturnedBytes);
+        Assert.AreEqual(0, full.ByteOffset);
+        Assert.IsTrue(full.IsComplete);
+        Assert.IsNull(full.NextByteOffset);
+
+        var first = _store.Read(_project, PathInProject, 1, int.MaxValue, maxBytes: 32768);
+        Assert.AreEqual(32766, first.ReturnedBytes);
+        Assert.AreEqual<int?>(32766, first.NextByteOffset);
+        Assert.IsFalse(first.IsComplete);
+        var rest = _store.Read(_project, PathInProject, 1, int.MaxValue, first.NextByteOffset);
+        Assert.AreEqual(raw.Length - first.ReturnedBytes, rest.ReturnedBytes);
+        Assert.AreEqual(first.ReturnedBytes, rest.ByteOffset);
+        Assert.IsFalse(rest.IsComplete);
+        Assert.IsNull(rest.NextByteOffset);
+        Assert.AreEqual(first.ContentHash, rest.ContentHash);
+        Assert.AreEqual(content, first.Content + rest.Content);
+    }
+
+    /// <summary>
+    /// Verifies that byte continuations stay inside the selected LF-delimited line range and reject invalid offsets.
+    /// </summary>
+    [TestMethod]
+    public void BytePagesRespectLineRanges()
+    {
+        const string prefix = "\ufeffhead\r\n";
+        const string selected = "ä🌍\n";
+        const string content = prefix + selected + "last\r";
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var start = Encoding.UTF8.GetByteCount(prefix);
+        var end = start + Encoding.UTF8.GetByteCount(selected);
+        var first = _store.Read(_project, PathInProject, 2, 1, maxBytes: 4);
+        Assert.AreEqual(start, first.ByteOffset);
+        Assert.AreEqual("ä", first.Content);
+        Assert.AreEqual(2, first.ReturnedBytes);
+        Assert.AreEqual<int?>(start + 2, first.NextByteOffset);
+        Assert.IsFalse(first.IsComplete);
+        var second = _store.Read(_project, PathInProject, 2, 1, first.NextByteOffset, 4);
+        Assert.AreEqual("🌍", second.Content);
+        Assert.AreEqual(4, second.ReturnedBytes);
+        Assert.AreEqual<int?>(end - 1, second.NextByteOffset);
+        var last = _store.Read(_project, PathInProject, 2, 1, second.NextByteOffset, 4);
+        Assert.AreEqual("\n", last.Content);
+        Assert.AreEqual(end - 1, last.ByteOffset);
+        Assert.AreEqual(1, last.ReturnedBytes);
+        Assert.IsNull(last.NextByteOffset);
+        Assert.IsFalse(last.IsComplete);
+        Assert.AreEqual(selected, first.Content + second.Content + last.Content);
+        foreach (var page in new[] { first, second, last })
+        {
+            Assert.AreEqual(created.ContentHash, page.ContentHash);
+            Assert.AreEqual(Encoding.UTF8.GetByteCount(content), page.TotalBytes);
+            Assert.IsFalse(page.IsComplete);
+        }
+
+        var exhausted = _store.Read(_project, PathInProject, 2, 1, end, 4);
+        Assert.AreEqual(end, exhausted.ByteOffset);
+        Assert.AreEqual(0, exhausted.ReturnedBytes);
+        Assert.AreEqual("", exhausted.Content);
+        Assert.IsFalse(exhausted.IsComplete);
+        Assert.IsNull(exhausted.NextByteOffset);
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, start - 1, 4), "INVALID_ARGUMENT");
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, start + 1, 4), "INVALID_ARGUMENT");
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, end + 1, 4), "INVALID_ARGUMENT");
+    }
+
+    /// <summary>
+    /// Verifies that empty files and reads at or beyond the last line report their exact byte coverage.
+    /// </summary>
+    /// <param name="content">The file text, with or without a final LF delimiter.</param>
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("end")]
+    [DataRow("end\n")]
+    [DataRow("\r\n\n")]
+    public void ReadExtentAtEndOfFile(string content)
+    {
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var size = Encoding.UTF8.GetByteCount(content);
+        var full = _store.Read(_project, PathInProject, 1, int.MaxValue, maxBytes: 4);
+        Assert.AreEqual(content, full.Content);
+        Assert.AreEqual(size, full.TotalBytes);
+        Assert.AreEqual(size, full.ReturnedBytes);
+        Assert.AreEqual(0, full.ByteOffset);
+        Assert.IsTrue(full.IsComplete);
+        Assert.IsNull(full.NextByteOffset);
+        foreach (var empty in new[] { _store.Read(_project, PathInProject, int.MaxValue, 1), _store.Read(_project, PathInProject, 1, int.MaxValue, size, 4) })
+        {
+            Assert.AreEqual(size, empty.TotalBytes);
+            Assert.AreEqual(size, empty.ByteOffset);
+            Assert.AreEqual(created.ContentHash, empty.ContentHash);
+            Assert.AreEqual(0, empty.ReturnedBytes);
+            Assert.AreEqual("", empty.Content);
+            Assert.AreEqual(size == 0, empty.IsComplete);
+            Assert.IsNull(empty.NextByteOffset);
+        }
+
+        Refused(() => _store.Read(_project, PathInProject, 1, int.MaxValue, size + 1, 4), "INVALID_ARGUMENT");
     }
 
     /// <summary>
