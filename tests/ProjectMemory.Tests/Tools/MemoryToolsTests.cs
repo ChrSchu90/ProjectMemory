@@ -67,7 +67,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         });
         using var client = host.CreateClient();
         var id = await ProjectAsync(client, Context);
-        var hash = await CreateAsync(client, Context, "parallel");
+        var hash = await CreateAsync(client, Context, id, "parallel");
         Task<JsonElement> ReadAsync() => CallToolAsync(client, "read_memory", new { context_id = Context, path = Note });
         var reads = Task.WhenAll(ReadAsync(), ReadAsync());
         try
@@ -142,15 +142,17 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         var list = new { context_id = Context, folder = "Notes", limit = 1 };
         var search = new { list.context_id, list.folder, output = new { list.limit }, query = "C++ [x].*" };
         var empty = await CallToolAsync(client, "list_memories", new { list.context_id });
+        Assert.AreEqual(id, ProjectIdFrom(empty));
         Assert.AreEqual(0, empty.GetProperty("data").GetProperty("paths").GetArrayLength());
         var emptySearch = await CallToolAsync(client, "search_memories", new { list.context_id, search.query });
+        Assert.AreEqual(id, ProjectIdFrom(emptySearch));
         Assert.AreEqual(0, emptySearch.GetProperty("data").GetProperty("matches").GetArrayLength());
         Assert.IsFalse(Directory.Exists(root));
         await CallToolAsync(client, "list_memories", list, error: "MEMORY_NOT_FOUND");
 
-        await CallToolAsync(client, "create_memory", new { list.context_id, path = "Outside.md", content = search.query });
-        var nested = await CallToolAsync(client, "create_memory", new { list.context_id, path = "Notes/deep/new.md", content = "Second file: " + search.query });
-        var first = await CallToolAsync(client, "create_memory", new { list.context_id, path = "Notes/A.md", content = "heading\r\nUse c++ [X].* here.\r\n" + search.query });
+        await CallToolAsync(client, "create_memory", new { list.context_id, expected_project_id = id, path = "Outside.md", content = search.query });
+        var nested = await CallToolAsync(client, "create_memory", new { list.context_id, expected_project_id = id, path = "Notes/deep/new.md", content = "Second file: " + search.query });
+        var first = await CallToolAsync(client, "create_memory", new { list.context_id, expected_project_id = id, path = "Notes/A.md", content = "heading\r\nUse c++ [X].* here.\r\n" + search.query });
 
         var page = (await CallToolAsync(client, "list_memories", list)).GetProperty("data");
         Assert.AreEqual("Notes/A.md", page.GetProperty("paths")[0].GetString());
@@ -170,13 +172,13 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         Assert.AreEqual("Notes/deep/new.md", last.GetProperty("matches")[0].GetProperty("path").GetString());
         Assert.IsFalse(last.GetProperty("has_more").GetBoolean());
 
-        await CallToolAsync(client, "delete_memory", new { list.context_id, path = "Notes/deep/new.md", expected_content_hash = HashFrom(nested) });
-        var moved = await CallToolAsync(client, "create_memory", new { list.context_id, path = "Notes/moved.md", content = search.query });
-        await CallToolAsync(client, "update_memory", new { list.context_id, path = "Notes/A.md", content = "replacement", expected_content_hash = HashFrom(first) });
+        await CallToolAsync(client, "delete_memory", new { list.context_id, expected_project_id = id, path = "Notes/deep/new.md", expected_content_hash = HashFrom(nested) });
+        var moved = await CallToolAsync(client, "create_memory", new { list.context_id, expected_project_id = id, path = "Notes/moved.md", content = search.query });
+        await CallToolAsync(client, "update_memory", new { list.context_id, expected_project_id = id, path = "Notes/A.md", content = "replacement", expected_content_hash = HashFrom(first) });
         found = (await CallToolAsync(client, "search_memories", search)).GetProperty("data");
         Assert.AreEqual("Notes/moved.md", found.GetProperty("matches")[0].GetProperty("path").GetString());
         Assert.IsFalse(found.GetProperty("has_more").GetBoolean());
-        await CallToolAsync(client, "delete_memory", new { list.context_id, path = "Notes/moved.md", expected_content_hash = HashFrom(moved) });
+        await CallToolAsync(client, "delete_memory", new { list.context_id, expected_project_id = id, path = "Notes/moved.md", expected_content_hash = HashFrom(moved) });
         found = (await CallToolAsync(client, "search_memories", search)).GetProperty("data");
         Assert.AreEqual(0, found.GetProperty("matches").GetArrayLength());
         page = (await CallToolAsync(client, "list_memories", list)).GetProperty("data");
@@ -197,17 +199,18 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
         var first = await ProjectAsync(client, "git:host/Org/Repo");
-        await ProjectAsync(client, "git:host/org/repo");
+        var second = await ProjectAsync(client, "git:host/org/repo");
         await CallToolAsync(client, "bind_context", new { context_id = "local:Work", project_id = first });
-        foreach (var (context, path) in new[] { ("git:host/Org/Repo", "One.md"), ("git:host/org/repo", "Two.md") })
+        foreach (var (context, projectId, path) in new[] { ("git:host/Org/Repo", first, "One.md"), ("git:host/org/repo", second, "Two.md") })
         {
-            await CallToolAsync(client, "create_memory", new { context_id = context, path, content = "needle " + path });
+            await CallToolAsync(client, "create_memory", new { context_id = context, expected_project_id = projectId, path, content = "needle " + path });
         }
 
-        foreach (var (context, path) in new[] { ("git:host/Org/Repo", "One.md"), ("git:host/org/repo", "Two.md"), ("local:Work", "One.md") })
+        foreach (var (context, projectId, path) in new[] { ("git:host/Org/Repo", first, "One.md"), ("git:host/org/repo", second, "Two.md"), ("local:Work", first, "One.md") })
         {
             var response = await CallToolAsync(client, tool, NavigationArguments(tool, context));
             var data = response.GetProperty("data");
+            Assert.AreEqual(projectId, data.GetProperty("project_id").GetString());
             var results = data.GetProperty(tool == "list_memories" ? "paths" : "matches");
             Assert.AreEqual(1, results.GetArrayLength());
             Assert.AreEqual(path, tool == "list_memories" ? results[0].GetString() : results[0].GetProperty("path").GetString());
@@ -278,8 +281,8 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 throw new IOException("private-host-diagnostic");
         });
         using var client = host.CreateClient();
-        await ProjectAsync(client, Context);
-        await CreateAsync(client, Context, "needle");
+        var id = await ProjectAsync(client, Context);
+        await CreateAsync(client, Context, id, "needle");
         var result = await CallToolAsync(client, tool, NavigationArguments(tool, Context), error: "STORAGE_UNAVAILABLE");
         Assert.IsFalse(result.GetRawText().Contains("private-host-diagnostic", StringComparison.Ordinal));
         Assert.IsFalse(result.GetRawText().Contains(host.Root, StringComparison.Ordinal));
@@ -297,12 +300,12 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         var id = await ProjectAsync(client, Context);
         var args = new { context_id = Context, path = Note };
         var file = Path.Combine(fixture.Root, "projects", id, Note);
-        var rejected = await CallToolAsync(client, "create_memory", new { args.context_id, args.path, content = "before\0after" }, error: "INVALID_CONTENT");
+        var rejected = await CallToolAsync(client, "create_memory", new { args.context_id, expected_project_id = id, args.path, content = "before\0after" }, error: "INVALID_CONTENT");
         Assert.AreEqual("Memory content must not contain NUL (U+0000) characters.", rejected.GetProperty("error").GetProperty("message").GetString());
         Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(file)!));
         const string content = "Grüße 🌍\r\n";
-        var created = await CallToolAsync(client, "create_memory", new { args.context_id, args.path, content });
-        await CallToolAsync(client, "update_memory", new { args.context_id, args.path, content = "\0", expected_content_hash = HashFrom(created) }, error: "INVALID_CONTENT");
+        var created = await CallToolAsync(client, "create_memory", new { args.context_id, expected_project_id = id, args.path, content });
+        await CallToolAsync(client, "update_memory", new { args.context_id, expected_project_id = id, args.path, content = "\0", expected_content_hash = HashFrom(created) }, error: "INVALID_CONTENT");
         CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(content), await File.ReadAllBytesAsync(file));
         var read = await CallToolAsync(client, "read_memory", args);
         Assert.AreEqual(content, read.GetProperty("data").GetProperty("content").GetString());
@@ -323,33 +326,38 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await CallToolAsync(client, "bind_context", new { context_id = "local:alias", project_id = id });
         var args = new { context_id = Context, path = Note };
         var file = Path.Combine(fixture.Root, "projects", id, Note);
-        var created = await CallToolAsync(client, "create_memory", new { args.context_id, args.path, content = "first" });
+        var created = await CallToolAsync(client, "create_memory", new { args.context_id, expected_project_id = id, args.path, content = "first" });
+        Assert.AreEqual(id, ProjectIdFrom(created));
         Assert.AreEqual(Hash("first"u8.ToArray()), HashFrom(created));
-        await CallToolAsync(client, "create_memory", new { args.context_id, args.path, content = "other" }, error: "ALREADY_EXISTS");
+        await CallToolAsync(client, "create_memory", new { args.context_id, expected_project_id = id, args.path, content = "other" }, error: "ALREADY_EXISTS");
         Assert.AreEqual("first", await File.ReadAllTextAsync(file));
         await CallToolAsync(client, "read_memory", new { context_id = "chat:alpha", path = Note }, error: "MEMORY_NOT_FOUND");
         await CallToolAsync(client, "read_memory", new { context_id = "chat:ALPHA", path = Note }, error: "CONTEXT_UNBOUND");
         await CallToolAsync(client, "read_memory", new { context_id = "CHAT:Alpha", path = Note }, error: "INVALID_CONTEXT");
 
         var raw = Encoding.UTF8.GetBytes("\ufeffone\r\ntwö\nfinal");
-        await CallToolAsync(client, "update_memory", new { args.context_id, args.path, content = Encoding.UTF8.GetString(raw), expected_content_hash = HashFrom(created) });
+        await CallToolAsync(client, "update_memory", new { args.context_id, expected_project_id = id, args.path, content = Encoding.UTF8.GetString(raw), expected_content_hash = HashFrom(created) });
         var targeted = await CallToolAsync(client, "read_memory", new { context_id = "local:alias", path = Note, start_line = 2, line_count = 1 });
+        Assert.AreEqual(id, ProjectIdFrom(targeted));
         Assert.AreEqual("twö\n", targeted.GetProperty("data").GetProperty("content").GetString());
         Assert.AreEqual(Hash(raw), HashFrom(targeted));
         var full = await CallToolAsync(client, "read_memory", args);
+        Assert.AreEqual(id, ProjectIdFrom(full));
         Assert.AreEqual(Encoding.UTF8.GetString(raw), full.GetProperty("data").GetProperty("content").GetString());
-        await CallToolAsync(client, "update_memory", new { args.context_id, args.path, expected_content_hash = HashFrom(created), content = "lost" }, error: "CONFLICT");
-        await CallToolAsync(client, "delete_memory", new { args.context_id, args.path, expected_content_hash = HashFrom(created) }, error: "CONFLICT");
+        await CallToolAsync(client, "update_memory", new { args.context_id, expected_project_id = id, args.path, expected_content_hash = HashFrom(created), content = "lost" }, error: "CONFLICT");
+        await CallToolAsync(client, "delete_memory", new { args.context_id, expected_project_id = id, args.path, expected_content_hash = HashFrom(created) }, error: "CONFLICT");
         CollectionAssert.AreEqual(raw, await File.ReadAllBytesAsync(file));
-        var updated = await CallToolAsync(client, "update_memory", new { args.context_id, args.path, content = "replacement", expected_content_hash = Hash(raw) });
+        var updated = await CallToolAsync(client, "update_memory", new { args.context_id, expected_project_id = id, args.path, content = "replacement", expected_content_hash = Hash(raw) });
+        Assert.AreEqual(id, ProjectIdFrom(updated));
         Assert.AreEqual("replacement", await File.ReadAllTextAsync(file));
-        await CallToolAsync(client, "delete_memory", new { args.context_id, args.path, expected_content_hash = HashFrom(updated) });
+        var deleted = await CallToolAsync(client, "delete_memory", new { args.context_id, expected_project_id = id, args.path, expected_content_hash = HashFrom(updated) });
+        Assert.AreEqual(id, ProjectIdFrom(deleted));
         Assert.IsFalse(File.Exists(file));
         await CallToolAsync(client, "read_memory", args, error: "MEMORY_NOT_FOUND");
 
-        await CallToolAsync(client, "create_memory", new { context_id = "chat:alpha", path = Note, content = "sibling" });
+        await CallToolAsync(client, "create_memory", new { context_id = "chat:alpha", expected_project_id = sibling, path = Note, content = "sibling" });
         await CallToolAsync(client, "archive_project", new { project_id = id });
-        await CallToolAsync(client, "create_memory", new { args.context_id, args.path, content = "denied" }, error: "PROJECT_ARCHIVED");
+        await CallToolAsync(client, "create_memory", new { args.context_id, expected_project_id = id, args.path, content = "denied" }, error: "PROJECT_ARCHIVED");
 
         await CallToolAsync(client, "delete_project", new { project_id = id, confirm = true }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "delete_project", new { project_id = id });
@@ -359,6 +367,87 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Root, "projects", id)));
         Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Root, "quarantine", id)));
         Assert.AreEqual("sibling", await File.ReadAllTextAsync(Path.Combine(fixture.Root, "projects", sibling, Note)));
+    }
+
+    /// <summary>
+    /// Verifies that a changed binding rejects all stale mutations even when the new project contains identical file bytes.
+    /// </summary>
+    /// <returns>A task that completes after verifying the rejection and both projects' contents.</returns>
+    [TestMethod]
+    public async Task ReassignedContextRejectsStaleMutations()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+        const string otherContext = "local:Other";
+        const string original = "identical content";
+        const string absent = "New Folder/new.md";
+        var first = await ProjectAsync(client, Context);
+        var second = await ProjectAsync(client, otherContext);
+        await CreateAsync(client, Context, first, original);
+        await CreateAsync(client, otherContext, second, original);
+        var read = await CallToolAsync(client, "read_memory", new { context_id = Context, path = Note });
+        var priorProject = ProjectIdFrom(read);
+        var hash = HashFrom(read);
+        Assert.AreEqual(first, priorProject);
+        var otherRead = await CallToolAsync(client, "read_memory", new { context_id = otherContext, path = Note });
+        Assert.AreEqual(second, ProjectIdFrom(otherRead));
+        Assert.AreEqual(hash, HashFrom(otherRead));
+
+        await CallToolAsync(client, "unbind_context", new { context_id = Context });
+        await CallToolAsync(client, "update_memory", new { context_id = Context, expected_project_id = first, path = Note, content = "wrong", expected_content_hash = hash }, error: "CONTEXT_UNBOUND");
+        await CallToolAsync(client, "bind_context", new { context_id = Context, project_id = second });
+        await CallToolAsync(client, "create_memory", new { context_id = Context, expected_project_id = priorProject, path = absent, content = "wrong" }, error: "PROJECT_MISMATCH");
+        await CallToolAsync(client, "update_memory", new { context_id = Context, expected_project_id = priorProject, path = Note, content = "wrong", expected_content_hash = hash }, error: "PROJECT_MISMATCH");
+        await CallToolAsync(client, "delete_memory", new { context_id = Context, expected_project_id = priorProject, path = Note, expected_content_hash = hash }, error: "PROJECT_MISMATCH");
+        foreach (var id in new[] { first, second })
+        {
+            var root = Path.Combine(fixture.Root, "projects", id);
+            CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(original), await File.ReadAllBytesAsync(Path.Combine(root, Note)));
+            Assert.IsFalse(Directory.Exists(Path.Combine(root, "New Folder")));
+        }
+
+        var current = await CallToolAsync(client, "read_memory", new { context_id = Context, path = Note });
+        Assert.AreEqual(second, ProjectIdFrom(current));
+        var update = await CallToolAsync(client, "update_memory", new { context_id = Context, expected_project_id = ProjectIdFrom(current), path = Note, content = "correct", expected_content_hash = HashFrom(current) });
+        Assert.AreEqual(second, ProjectIdFrom(update));
+        Assert.AreEqual(original, await File.ReadAllTextAsync(Path.Combine(fixture.Root, "projects", first, Note)));
+        Assert.AreEqual("correct", await File.ReadAllTextAsync(Path.Combine(fixture.Root, "projects", second, Note)));
+    }
+
+    /// <summary>
+    /// Verifies that every mutation requires a valid, nonempty project UUID and does not create storage for invalid arguments.
+    /// </summary>
+    /// <param name="tool">The mutation to validate.</param>
+    /// <returns>A task that completes after checking the required argument and UUID validation.</returns>
+    [TestMethod]
+    [DataRow("create_memory")]
+    [DataRow("update_memory")]
+    [DataRow("delete_memory")]
+    public async Task MutationRequiresExpectedProject(string tool)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+        var id = await ProjectAsync(client, Context);
+        var hash = new string('0', 64);
+        object missing = tool switch
+        {
+            "create_memory" => new { context_id = Context, path = Note, content = "new" },
+            "update_memory" => new { context_id = Context, path = Note, content = "new", expected_content_hash = hash },
+            _ => new { context_id = Context, path = Note, expected_content_hash = hash }
+        };
+        await CallToolAsync(client, tool, missing, error: "INVALID_ARGUMENT");
+        foreach (var invalid in new object?[] { null, 123, "", "bad-id", Guid.Empty.ToString(), Guid.Parse(id).ToString("N"), " " + id })
+        {
+            object arguments = tool switch
+            {
+                "create_memory" => new { context_id = Context, expected_project_id = invalid, path = Note, content = "new" },
+                "update_memory" => new { context_id = Context, expected_project_id = invalid, path = Note, content = "new", expected_content_hash = hash },
+                _ => new { context_id = Context, expected_project_id = invalid, path = Note, expected_content_hash = hash }
+            };
+            await CallToolAsync(client, tool, arguments, error: "INVALID_ARGUMENT");
+        }
+
+        Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Root, "projects")));
     }
 
     /// <summary>
@@ -383,8 +472,8 @@ public sealed class MemoryToolsTests : ServerHostTestBase
     {
         await using var fixture = await Fixture.StartAsync();
         using var client = fixture.CreateClient();
-        await ProjectAsync(client, Context);
-        await CallToolAsync(client, "create_memory", new { context_id = Context, path, content = "x" }, error: "INVALID_PATH");
+        var id = await ProjectAsync(client, Context);
+        await CallToolAsync(client, "create_memory", new { context_id = Context, expected_project_id = id, path, content = "x" }, error: "INVALID_PATH");
         Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Root, "projects")));
     }
 
@@ -406,9 +495,9 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         });
         using var client = fixture.CreateClient();
         var id = await ProjectAsync(client, Context);
-        var old = await CreateAsync(client, Context, "original");
+        var old = await CreateAsync(client, Context, id, "original");
         fail = true;
-        var result = await CallToolAsync(client, "update_memory", new { context_id = Context, path = Note, content = "new", expected_content_hash = old }, error: "STORAGE_UNAVAILABLE");
+        var result = await CallToolAsync(client, "update_memory", new { context_id = Context, expected_project_id = id, path = Note, content = "new", expected_content_hash = old }, error: "STORAGE_UNAVAILABLE");
         var file = Path.Combine(fixture.Root, "projects", id, Note);
         Assert.AreEqual(published ? "new" : "original", await File.ReadAllTextAsync(file));
         Assert.HasCount(1, Directory.GetFileSystemEntries(Path.GetDirectoryName(file)!));
@@ -446,11 +535,11 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 archived = await ProjectAsync(client, "chat:alpha");
                 deleting = await ProjectAsync(client, "local:delete");
                 await CallToolAsync(client, "bind_context", new { context_id = "git:Host/Owner/Repo", project_id = keep });
-                await CreateAsync(client, Context, "seed");
-                await CreateAsync(client, "chat:alpha", "archived");
+                await CreateAsync(client, Context, keep, "seed");
+                await CreateAsync(client, "chat:alpha", archived, "archived");
                 await CallToolAsync(client, "archive_project", new { project_id = archived });
-                await CreateAsync(client, "local:delete", "doomed");
-                await CallToolAsync(client, "create_memory", new { context_id = "local:delete", path = "second.md", content = "doomed too" });
+                await CreateAsync(client, "local:delete", deleting, "doomed");
+                await CallToolAsync(client, "create_memory", new { context_id = "local:delete", expected_project_id = deleting, path = "second.md", content = "doomed too" });
                 await CallToolAsync(client, "delete_project", new { project_id = deleting }, error: "RECOVERY_REQUIRED");
                 await CallToolAsync(client, "unbind_context", new { context_id = "local:delete" }, error: "PROJECT_BLOCKED");
                 await CallToolAsync(client, "reactivate_project", new { project_id = deleting }, error: "PROJECT_BLOCKED");
@@ -521,9 +610,9 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             {
                 using var client = host.CreateClient();
                 pendingId = await ProjectAsync(client, deletingContext);
-                await ProjectAsync(client, healthyContext);
-                await CreateAsync(client, deletingContext, "pending content");
-                await CreateAsync(client, healthyContext, "healthy content");
+                var healthyId = await ProjectAsync(client, healthyContext);
+                await CreateAsync(client, deletingContext, pendingId, "pending content");
+                await CreateAsync(client, healthyContext, healthyId, "healthy content");
                 await CallToolAsync(client, "delete_project", new { project_id = pendingId }, error: "RECOVERY_REQUIRED");
             }
 
@@ -598,8 +687,8 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         using var client = fixture.CreateClient();
         var id = await ProjectAsync(client, Context);
         var other = await ProjectAsync(client, "local:sibling");
-        var error = operation switch { "archive" => "PROJECT_ARCHIVED", "delete" => "CONTEXT_UNBOUND", _ => "CONFLICT" };
-        var arguments = tool == "create_memory" ? new { context_id = Context, path = Note, content = "obsolete" } : NavigationArguments(tool, Context);
+        var error = operation switch { "archive" => "PROJECT_ARCHIVED", "delete" => "CONTEXT_UNBOUND", _ => tool == "create_memory" ? "PROJECT_MISMATCH" : "CONFLICT" };
+        var arguments = tool == "create_memory" ? new { context_id = Context, expected_project_id = id, path = Note, content = "obsolete" } : NavigationArguments(tool, Context);
         var waiting = CallToolAsync(client, tool, arguments, error: error);
         try
         {
@@ -652,7 +741,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 using var client = host.CreateClient();
                 id = await ProjectAsync(client, Context);
                 other = await ProjectAsync(client, "local:keep");
-                await CreateAsync(client, Context, "doomed");
+                await CreateAsync(client, Context, id, "doomed");
                 await CallToolAsync(client, "delete_project", new { project_id = id }, error: "RECOVERY_REQUIRED");
             }
 
@@ -711,7 +800,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 using var client = first.CreateClient();
                 project = await ProjectAsync(client, Context);
                 lazy = await ProjectAsync(client, "local:empty");
-                oldHash = await CreateAsync(client, Context, "before");
+                oldHash = await CreateAsync(client, Context, project, "before");
             }
 
             var tree = Directory.CreateDirectory(Path.Combine(root, "projects", project)).FullName;
@@ -728,7 +817,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             await CallToolAsync(recovered, "read_memory", new { context_id = Context, path = Note }, error: "MEMORY_NOT_FOUND");
             var read = await CallToolAsync(recovered, "read_memory", new { context_id = Context, path = "new.md" });
             Assert.AreEqual("offline", read.GetProperty("data").GetProperty("content").GetString());
-            await CallToolAsync(recovered, "update_memory", new { context_id = Context, path = "new.md", content = "stale", expected_content_hash = oldHash }, error: "CONFLICT");
+            await CallToolAsync(recovered, "update_memory", new { context_id = Context, expected_project_id = project, path = "new.md", content = "stale", expected_content_hash = oldHash }, error: "CONFLICT");
             var hits = await CallToolAsync(recovered, "search_memories", new { context_id = Context, query = "offline" });
             Assert.AreEqual("new.md", hits.GetProperty("data").GetProperty("matches").EnumerateArray().Single().GetProperty("path").GetString());
             Assert.HasCount(5, Directory.GetFiles(tree));
@@ -758,7 +847,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             {
                 using var client = host.CreateClient();
                 id = await ProjectAsync(client, Context);
-                await CreateAsync(client, Context, "note");
+                await CreateAsync(client, Context, id, "note");
                 var link = Path.Combine(root, "projects", id, "unsafe.md");
                 File.CreateSymbolicLink(link, outside);
                 await CallToolAsync(client, "delete_project", new { project_id = id }, error: "RECOVERY_REQUIRED");
@@ -808,7 +897,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         });
         using var client = fixture.CreateClient();
         var id = await ProjectAsync(client, Context);
-        var write = CreateAsync(client, Context, "completed");
+        var write = CreateAsync(client, Context, id, "completed");
         await staged.Task.WaitAsync(TimeSpan.FromSeconds(10));
         async Task<bool> ChangeAsync()
         {
@@ -858,10 +947,10 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await CallToolAsync(client, "delete_project", new { project_id = Guid.Empty }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "delete_project", new { project_id = "bad-id" }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "delete_project", new { project_id = Guid.NewGuid() }, error: "PROJECT_NOT_FOUND");
-        await CallToolAsync(client, "delete_memory", args, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "delete_memory", new { args.context_id, args.path, expected_content_hash = "bad" }, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "update_memory", new { args.context_id, args.path, content = "" }, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "create_memory", new { args.path, content = "no context" }, error: "INVALID_CONTEXT");
+        await CallToolAsync(client, "delete_memory", new { args.context_id, expected_project_id = id, args.path }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "delete_memory", new { args.context_id, expected_project_id = id, args.path, expected_content_hash = "bad" }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "update_memory", new { args.context_id, expected_project_id = id, args.path, content = "" }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "create_memory", new { expected_project_id = id, args.path, content = "no context" }, error: "INVALID_CONTEXT");
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, start_line = 0 }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, line_count = 1.5 }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, line_count = 0 }, error: "INVALID_ARGUMENT");
@@ -884,11 +973,11 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await using var fixture = await Fixture.StartAsync();
         using var client = fixture.CreateClient();
         var id = await ProjectAsync(client, Context);
-        var hash = await CreateAsync(client, Context, "old");
+        var hash = await CreateAsync(client, Context, id, "old");
         async Task<JsonElement> Compete(string tool, string content)
         {
-            object arguments = tool == "delete_memory" ? new { context_id = Context, path = Note, expected_content_hash = hash }
-                : new { context_id = Context, path = Note, expected_content_hash = hash, content };
+            object arguments = tool == "delete_memory" ? new { context_id = Context, expected_project_id = id, path = Note, expected_content_hash = hash }
+                : new { context_id = Context, expected_project_id = id, path = Note, expected_content_hash = hash, content };
             var json = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 32, method = "tools/call", @params = new { name = tool, arguments } });
             using var response = await SendAsync(client, json);
             return (await ReadResultAsync(response)).GetProperty("structuredContent");
@@ -957,12 +1046,14 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         return id;
     }
 
-    private static async Task<string> CreateAsync(HttpClient client, string context, string content) =>
-        HashFrom(await CallToolAsync(client, "create_memory", new { context_id = context, path = Note, content }));
+    private static async Task<string> CreateAsync(HttpClient client, string context, string projectId, string content) =>
+        HashFrom(await CallToolAsync(client, "create_memory", new { context_id = context, expected_project_id = projectId, path = Note, content }));
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static string HashFrom(JsonElement response) => response.GetProperty("data").GetProperty("content_hash").GetString()!;
+
+    private static string ProjectIdFrom(JsonElement response) => response.GetProperty("data").GetProperty("project_id").GetString()!;
 
     #endregion
 

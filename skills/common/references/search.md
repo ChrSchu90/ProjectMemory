@@ -75,13 +75,13 @@ The service validates glob patterns and incompatibilities. Do not pass CLI flags
 
 ## Output projections
 
-All three views share `data.view`, `offset`, `limit`, `has_more`, and `limited_by_request`:
+All three views share `data.project_id`, `view`, `offset`, `limit`, `has_more`, and `limited_by_request`:
 
 - **`lines`**: `data.matches` contains objects with `path`, `line`, `end_line`, `excerpt`, `excerpt_truncated`, `submatches`. Each submatch has `start_byte` and `end_byte` as half-open byte offsets **within the original UTF-8 match record**, not absolute file byte offsets. `data.context` contains deduplicated surrounding lines (`path`, `line`, `text`, `truncated`) for this page when requested.
 - **`files`**: `data.files` contains matching project-relative path strings, sorted for pagination.
 - **`counts`**: `data.counts` contains `{path, records, occurrences}`. `records` counts matching records; `occurrences` counts individual submatches, which may differ. If `max_hits_per_file` is set, counts reflect the retained records, not all possible hits.
 
-`has_more` means there are additional **eligible projected rows** beyond this page. `limited_by_request` means the per-file record cap discarded matches; a page with `has_more=false` is **not** necessarily exhaustive if this flag is true. Paging queries are live and are not immutable snapshots: concurrent authorized writes may change results between pages. When more rows are needed, advance `offset` by the number of rows actually returned for the same query and options; avoid silently combining changed queries or treating pages as a stable snapshot.
+`has_more` means there are additional **eligible projected rows** beyond this page. `limited_by_request` means the per-file record cap discarded matches; a page with `has_more=false` is **not** necessarily exhaustive if this flag is true. Paging queries are live and are not immutable snapshots: concurrent authorized writes may change results between pages. Require the same project UUID across pages and subsequent related reads; stop if the project changes. When more rows are needed, advance `offset` by the number of rows actually returned for the same query and options; avoid silently combining changed queries or treating pages as a stable snapshot.
 
 ## Limits, errors, and completeness
 

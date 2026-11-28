@@ -84,7 +84,7 @@ internal sealed class RipgrepSearchService : IDisposable
             await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
             try
             {
-                return await _manager.RunOperationAsync(context, ProjectAccess.Read,
+                return await _manager.RunOperationAsync(context,
                     id => SearchAsync(_store, id, request, deadline.Token, _executable), deadline.Token).ConfigureAwait(false);
             }
             finally
@@ -219,7 +219,7 @@ internal sealed class RipgrepSearchService : IDisposable
             }
         }
 
-        var result = new RipgrepResults(request);
+        var result = new RipgrepResults(id, request);
         var flags = MatchArguments(request);
         flags.AddRange(flagsForEmpty);
         flags.Add("--");

@@ -9,8 +9,9 @@ using System.Threading;
 using ProjectMemory.MemoryFiles;
 
 /// <summary>Validates ripgrep JSONL and projects completed match records into one deterministic page.</summary>
+/// <param name="projectId">The revalidated project UUID.</param>
 /// <param name="request">Validated selection and result options.</param>
-internal sealed class RipgrepResults(SearchRequest request)
+internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
 {
     #region Static Fields
 
@@ -71,7 +72,7 @@ internal sealed class RipgrepResults(SearchRequest request)
 
         var surroundings = context.Where(_context.ContainsKey).Select(key => _context[key])
             .OrderBy(c => c.Path, StringComparer.Ordinal).ThenBy(c => c.Line).ToArray();
-        return new(options.View, page, options.View == "files" ? files.Select(c => c.Path).ToArray() : [],
+        return new(projectId, options.View, page, options.View == "files" ? files.Select(c => c.Path).ToArray() : [],
             options.View == "counts" ? files : [], surroundings, options.Offset, options.Limit,
             (options.View == "lines" ? hits.Length : counts.Length) - options.Offset > options.Limit, hits.Length < _hits.Count);
     }

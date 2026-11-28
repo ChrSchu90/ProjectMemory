@@ -46,9 +46,9 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     {
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
-        await Register(client);
-        await Note(client, "a.md", "\ufeffheading\r\nCAT cat\r\ncat\r\ncatfish\r\nend\r\nC++ [x].*\r\nété été\r\n-é\r\n");
-        await Note(client, "z.md", "other\n");
+        var id = await Register(client);
+        await Note(client, id, "a.md", "\ufeffheading\r\nCAT cat\r\ncat\r\ncatfish\r\nend\r\nC++ [x].*\r\nété été\r\n-é\r\n");
+        await Note(client, id, "z.md", "other\n");
         async Task<JsonElement> Find(string query, object match, object output) =>
             (await CallToolAsync(client, "search_memories", new { context_id = Context, query, match, output })).GetProperty("data");
 
@@ -101,8 +101,8 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     {
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
-        await Register(client);
-        await Note(client, "one.md", "needle\n");
+        var id = await Register(client);
+        await Note(client, id, "one.md", "needle\n");
 
         var nullable = await CallToolAsync(client, "search_memories", new
         {
@@ -265,7 +265,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
                 await Fails("/bin/sh", ["-c", "printf unfinished"], "SEARCH_PROTOCOL");
             }
 
-            var results = new RipgrepResults(new("a", "", null, new(), new(), new()));
+            var results = new RipgrepResults(Guid.NewGuid(), new("a", "", null, new(), new(), new()));
             foreach (var bad in new[] { "invalid", """{"type":"other","data":{}}""", """{"type":"begin","data":{"path":{"text":"../other.md"}}}""",
                 """{"type":"begin","data":{"path":{"bytes":"/w=="}}}""" })
             {
@@ -308,7 +308,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             await using var host = await Fixture.StartAsync();
             using var client = host.CreateClient();
             var id = await Register(client);
-            await Note(client, "one.md", "needle");
+            await Note(client, id, "one.md", "needle");
             var projects = host.Services.GetRequiredService<ProjectManager>();
             var other = (await projects.CreateProjectAsync("Other")).Data!.Project.ProjectId.ToString();
             await projects.BindAsync("local:other", other);
@@ -410,8 +410,8 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         return id;
     }
 
-    private static Task<JsonElement> Note(HttpClient client, string path, string content) =>
-        CallToolAsync(client, "create_memory", new { context_id = Context, path, content });
+    private static Task<JsonElement> Note(HttpClient client, string projectId, string path, string content) =>
+        CallToolAsync(client, "create_memory", new { context_id = Context, expected_project_id = projectId, path, content });
 
     #endregion
 

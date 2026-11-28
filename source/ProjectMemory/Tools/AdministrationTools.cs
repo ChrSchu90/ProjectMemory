@@ -214,6 +214,12 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
                 projectId["format"] = "uuid";
             }
 
+            if (input["properties"]?["expected_project_id"] is JsonObject expectedProjectId)
+            {
+                expectedProjectId["type"] = "string";
+                expectedProjectId["format"] = "uuid";
+            }
+
             if (tool.ProtocolTool.Name == "search_memories")
             {
                 Search.SearchRequest.DescribeSchema(input);
@@ -240,7 +246,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
 
             var schema = tool.ProtocolTool.InputSchema;
             var properties = schema.GetProperty("properties");
-            var arguments = request.Params?.Arguments;
+            var arguments = request.Params.Arguments;
             if (arguments is not null)
             {
                 foreach (var argument in arguments)

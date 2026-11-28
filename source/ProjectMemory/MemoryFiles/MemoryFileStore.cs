@@ -80,7 +80,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
 
         var start = SkipLines(text, 0, startLine - 1);
         var end = SkipLines(text, start, lineCount);
-        return new MemoryReadResult(path, Hash(bytes), text[start..end]);
+        return new MemoryReadResult(id, path, Hash(bytes), text[start..end]);
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             RequireHash(file, expected);
         }
 
-        var result = new MemoryChangeResult(path, Hash(bytes));
+        var result = new MemoryChangeResult(id, path, Hash(bytes));
         var temporary = Path.Combine(Path.GetDirectoryName(file)!, ".pm-" + Guid.NewGuid().ToString("N"));
         var settings = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
         if (!OperatingSystem.IsWindows())
@@ -170,7 +170,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         RequireHash(file, expected);
         token.ThrowIfCancellationRequested();
         File.Delete(file);
-        return new MemoryChangeResult(path, expected.ToLowerInvariant());
+        return new MemoryChangeResult(id, path, expected.ToLowerInvariant());
     }
 
     /// <summary>
@@ -241,7 +241,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
 
         var entries = Scan(id, folder, token);
         var page = entries.Skip(offset).Take(limit).Select(entry => entry.Path).ToArray();
-        return new MemoryListResult(page, offset, limit, entries.Count - offset > limit);
+        return new MemoryListResult(id, page, offset, limit, entries.Count - offset > limit);
     }
 
     /// <summary>Resolves an exact selection using the same managed boundary as listing and reading.</summary>
@@ -290,7 +290,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             _ = Utf8.GetCharCount(bytes);
             return true;
         }
-        catch (System.Text.DecoderFallbackException)
+        catch (DecoderFallbackException)
         {
             return false;
         }

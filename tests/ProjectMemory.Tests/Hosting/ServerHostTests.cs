@@ -66,6 +66,8 @@ public sealed class ServerHostTests : ServerHostTestBase
         Assert.IsTrue(instructions.Contains("exact bound context_id", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("read the complete note", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("expected_content_hash", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("expected_project_id", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("Verify uncertain mutation outcomes", StringComparison.Ordinal));
         Assert.IsTrue(instructions.Contains("explicit user approval", StringComparison.Ordinal));
         Assert.IsTrue(result.GetProperty("capabilities").TryGetProperty("tools", out _));
@@ -421,10 +423,10 @@ public sealed class ServerHostTests : ServerHostTestBase
                 "resolve_context" => new[] { "context_id", "project_id", "project_name" },
                 "list_context_bindings" => new[] { "bindings", "offset", "limit", "has_more" },
                 "bind_context" => new[] { "context_id", "project_id", "changed" },
-                "create_memory" or "update_memory" or "delete_memory" => new[] { "path", "content_hash" },
-                "read_memory" => new[] { "path", "content_hash", "content" },
-                "list_memories" => new[] { "paths", "offset", "limit", "has_more" },
-                "search_memories" => new[] { "view", "matches", "files", "counts", "context", "offset", "limit", "has_more", "limited_by_request" },
+                "create_memory" or "update_memory" or "delete_memory" => new[] { "project_id", "path", "content_hash" },
+                "read_memory" => new[] { "project_id", "path", "content_hash", "content" },
+                "list_memories" => new[] { "project_id", "paths", "offset", "limit", "has_more" },
+                "search_memories" => new[] { "project_id", "view", "matches", "files", "counts", "context", "offset", "limit", "has_more", "limited_by_request" },
                 "delete_project" => new[] { "project_id" },
                 _ => new[] { "context_id", "changed" }
             };
@@ -463,18 +465,31 @@ public sealed class ServerHostTests : ServerHostTestBase
 
             var required = tool.GetProperty("name").GetString() switch
             {
-                "create_memory" => new[] { "context_id", "path", "content" },
+                "create_memory" => new[] { "context_id", "expected_project_id", "path", "content" },
                 "read_memory" => new[] { "context_id", "path" },
                 "list_memories" => new[] { "context_id" },
                 "search_memories" => new[] { "context_id", "query" },
-                "update_memory" => new[] { "context_id", "path", "content", "expected_content_hash" },
-                "delete_memory" => new[] { "context_id", "path", "expected_content_hash" },
+                "update_memory" => new[] { "context_id", "expected_project_id", "path", "content", "expected_content_hash" },
+                "delete_memory" => new[] { "context_id", "expected_project_id", "path", "expected_content_hash" },
                 "delete_project" => new[] { "project_id" },
                 _ => null
             };
             if (required is not null)
             {
                 CollectionAssert.AreEquivalent(required, input.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+            }
+
+            if (tool.GetProperty("name").GetString() is "list_memories" or "search_memories" or "read_memory" or "create_memory" or "update_memory" or "delete_memory")
+            {
+                Assert.IsTrue(data.GetProperty("required").EnumerateArray().Any(field => field.GetString() == "project_id"));
+                Assert.AreEqual("uuid", data.GetProperty("properties").GetProperty("project_id").GetProperty("format").GetString());
+            }
+
+            if (tool.GetProperty("name").GetString() is "create_memory" or "update_memory" or "delete_memory")
+            {
+                Assert.AreEqual("uuid", properties.GetProperty("expected_project_id").GetProperty("format").GetString());
+                Assert.IsTrue(description.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));
+                CollectionAssert.AreEquivalent(required!, properties.EnumerateObject().Select(property => property.Name).ToArray());
             }
 
             if (tool.GetProperty("name").GetString() is "list_memories" or "search_memories")

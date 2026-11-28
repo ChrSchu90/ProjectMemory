@@ -16,7 +16,7 @@ Use only the configured protected Project Memory MCP connection. Do not change a
 - **Preserve existing decisions:** An agent may document that an accepted decision is under review, but must not silently replace its authoritative status or rationale with a proposed alternative.
 - **Prefer user conventions:** Offer concise, topic-oriented Markdown when the user has no preference, but do not impose a fixed project-plan format, directory tree, ADR system, or metadata schema.
 
-Server-side CAS (`expected_content_hash`) guards against lost concurrent file updates; it does **not** determine the correctness, status, or authorization of the proposed text. A complete prior read and its hash are sufficient for a normal update without a redundant immediate second read, unless new information or a conflict requires rereading.
+Server-side CAS (`expected_content_hash`) guards against lost concurrent file updates; it does **not** determine the correctness, status, or authorization of the proposed text. The required `expected_project_id` separately pins the write to the project currently selected by the exact context. Neither identifier grants authorization. A complete prior read and its project UUID and hash are sufficient for a normal update without a redundant immediate second read, unless new information or a conflict requires rereading.
 
 ## Actions needing explicit approval
 

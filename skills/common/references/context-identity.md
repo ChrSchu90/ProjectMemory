@@ -10,7 +10,7 @@ Every project-scoped memory call requires a configured, **exact, case-sensitive*
 
 The suffix contains 1-255 visible ASCII characters. Preserve the **entire** supplied value, including suffix case, punctuation, and path case. Do not trim, case-fold, transliterate, silently repair, synthesize, or translate an incoming context ID. `chat:MyProject` and `chat:myproject` are different keys. The server does not canonicalize an already supplied key.
 
-A registered binding maps one exact context key to one server-issued internal project UUID. Multiple different keys can explicitly bind to the **same** project UUID; this is a many-to-one configuration, not a way to infer or create aliases. Project UUIDs identify administration targets, whereas note identity is an exact project-relative Markdown path.
+A registered binding maps one exact context key to one server-issued internal project UUID. Multiple different keys can explicitly bind to the **same** project UUID; this is a many-to-one configuration, not a way to infer or create aliases. Project UUIDs identify administration targets and pin the intended project for memory mutations, whereas note identity is an exact project-relative Markdown path.
 
 ## Explicit project or chat context
 
@@ -31,7 +31,7 @@ Associated repository contexts:
 
 These three illustrative values may be independently bound to one internal project, but listing them neither establishes bindings nor authorizes switching away from the explicitly selected primary web-chat context.
 
-Use `resolve_context(context_id)` for read-only routing diagnostics when the tool is available; a separate resolve call is not required before each memory operation because the server revalidates on access. `list_context_bindings` is also read-only administration; its output must never become an excuse to select another project by guesswork.
+Use `resolve_context(context_id)` for read-only routing diagnostics when the tool is available; a separate resolve call is not required before each memory operation because the server revalidates on access. Successful memory results include `project_id`, even for empty lists and searches. Keep that UUID associated with the original context and use it as `expected_project_id` for all three memory mutations; for update/delete use the UUID from the read of the intended note. `list_context_bindings` is also read-only administration; its output must never become an excuse to select another project by guesswork.
 
 ## Repository-oriented coding clients
 
@@ -42,10 +42,10 @@ These rules apply when acting on an actual Git checkout as a repository-oriented
 - Do not derive identity from a folder name, display name, push-only remote, remembered mapping, or assumed Git provider convention.
 - Use `local:` only when **no Git remotes exist**, the operator has explicitly provided the local key, and that key is registered and bound. A missing or ambiguous `origin` in a repository that has remotes is not permission for a `local:` fallback.
 
-Do not apply Git URL canonicalization to an **already provided** `context_id`; the server treats it as an opaque exact key. For multi-repository work, keep paths, hashes and results associated with their original context. Re-evaluate identity on repository or project changes. If a binding is known or suspected to have changed during a task, re-resolve the target and obtain current content before writing; file CAS alone does not pin a project UUID.
+Do not apply Git URL canonicalization to an **already provided** `context_id`; the server treats it as an opaque exact key. For multi-repository work, keep paths, project UUIDs, hashes and results associated with their original context. Re-evaluate identity on repository or project changes. If a binding is known or suspected to have changed during a task, stop the pending mutation and confirm the intended target before preparing any new operation. `expected_project_id` is checked against the active route under the project write guard; file CAS alone does not pin a project UUID. A UUID cannot replace the bound context or detect an intervening reassignment back to the same project.
 
 ## Trust and failures
 
-`context_id` is **routing metadata only**, not proof of caller identity, project entitlement, or authorization. The service assumes protected access to a trusted personal deployment; application-level per-user or per-project permission checks are not provided by a context string.
+`context_id` is **routing metadata only**, not proof of caller identity, project entitlement, or authorization. The expected project UUID is a routing precondition, not authentication or authorization either. The service assumes protected access to a trusted personal deployment; application-level per-user or per-project permission checks are not provided by a context string.
 
-An archived project rejects ordinary memory operations. Errors such as `INVALID_CONTEXT`, `CONTEXT_UNBOUND`, `PROJECT_ARCHIVED`, `PROJECT_BLOCKED`, and `PROJECT_NOT_FOUND` are not permissions to probe other IDs. Do not auto-create projects, bind contexts, unbind an existing context, or move it to another project. Explicit project/context administration is separate from scoped memory access: read-only diagnostics can be used when relevant, and mutations require target-specific approval. A missing active memory context does not prevent an independently authorized administrative request.
+An archived project rejects ordinary memory operations. Errors such as `INVALID_CONTEXT`, `CONTEXT_UNBOUND`, `PROJECT_MISMATCH`, `PROJECT_ARCHIVED`, `PROJECT_BLOCKED`, and `PROJECT_NOT_FOUND` are not permissions to probe other IDs. Do not auto-create projects, bind contexts, unbind an existing context, or move it to another project. Explicit project/context administration is separate from scoped memory access: read-only diagnostics can be used when relevant, and mutations require target-specific approval. A missing active memory context does not prevent an independently authorized administrative request.

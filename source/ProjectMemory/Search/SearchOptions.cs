@@ -169,6 +169,7 @@ internal sealed record SearchRequest(string Query, string Folder, string? File, 
 }
 
 /// <summary>A page of one requested projection with shared context lines for that page.</summary>
+/// <param name="ProjectId">The revalidated project UUID.</param>
 /// <param name="View">Selected view.</param>
 /// <param name="Matches">Matching records for the lines view.</param>
 /// <param name="Files">Paths for the files view.</param>
@@ -178,8 +179,9 @@ internal sealed record SearchRequest(string Query, string Folder, string? File, 
 /// <param name="Limit">Applied page size.</param>
 /// <param name="HasMore">More eligible rows exist.</param>
 /// <param name="LimitedByRequest">A per-file cap omitted at least one record.</param>
-internal sealed record MemorySearchResult(string View, MemorySearchHit[] Matches, string[] Files, SearchCount[] Counts,
+internal sealed record MemorySearchResult(Guid ProjectId, string View, MemorySearchHit[] Matches, string[] Files, SearchCount[] Counts,
     SearchContext[] Context, int Offset, int Limit, bool HasMore, bool LimitedByRequest);
+
 /// <summary>
 /// A single ripgrep match record.
 /// </summary>
@@ -190,12 +192,14 @@ internal sealed record MemorySearchResult(string View, MemorySearchHit[] Matches
 /// <param name="ExcerptTruncated">The excerpt omits text.</param>
 /// <param name="Submatches">Byte spans in the original UTF-8 record.</param>
 internal sealed record MemorySearchHit(string Path, int Line, int EndLine, string Excerpt, bool ExcerptTruncated, SearchSpan[] Submatches);
+
 /// <summary>
 /// A half-open UTF-8 byte range.
 /// </summary>
 /// <param name="StartByte">Inclusive byte offset.</param>
 /// <param name="EndByte">Exclusive byte offset.</param>
 internal sealed record SearchSpan(int StartByte, int EndByte);
+
 /// <summary>
 /// Match counts for one path.
 /// </summary>
@@ -203,6 +207,7 @@ internal sealed record SearchSpan(int StartByte, int EndByte);
 /// <param name="Records">Retained match events.</param>
 /// <param name="Occurrences">Individual submatches.</param>
 internal sealed record SearchCount(string Path, int Records, int Occurrences);
+
 /// <summary>
 /// A context line shared by page hits.
 /// </summary>

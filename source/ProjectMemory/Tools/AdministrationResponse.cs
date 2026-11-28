@@ -49,6 +49,7 @@ internal sealed record AdministrationResponse<TData>(string ContractVersion, boo
         "INVALID_ARGUMENT" => "Arguments do not match the tool contract.",
         "CONTEXT_UNBOUND" => "The exact context has no active binding.",
         "PROJECT_NOT_FOUND" => "The selected project does not exist.",
+        "PROJECT_MISMATCH" => "The context no longer selects the expected project. Stop the mutation and verify the intended target.",
         "PROJECT_ARCHIVED" => "The selected project is archived.",
         "ALREADY_EXISTS" => "The selected name already exists.",
         "CONFLICT" => "The operation conflicts with the current state.",

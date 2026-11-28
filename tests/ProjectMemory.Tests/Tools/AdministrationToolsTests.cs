@@ -60,7 +60,7 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
         using var client = host.CreateClient(token);
         var id = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "transport" }, protocol));
         await CallToolAsync(client, "bind_context", new { context_id = context, project_id = id }, protocol);
-        await CallToolAsync(client, "create_memory", new { context_id = context, path, content = "needle" }, protocol);
+        await CallToolAsync(client, "create_memory", new { context_id = context, expected_project_id = id, path, content = "needle" }, protocol);
         await CallToolAsync(client, "unbind_context", new { context_id = context, project_id = id }, protocol, "INVALID_ARGUMENT");
 
         if (token is not null)

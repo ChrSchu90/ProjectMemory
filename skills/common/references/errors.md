@@ -25,6 +25,7 @@ This is an **illustrative documented error shape**, not a recorded invocation. D
 | `INVALID_CONTEXT` | Missing, malformed, or unsupported exact context; do not repair or guess an alternative. |
 | `CONTEXT_UNBOUND` | No active binding for the supplied key; no implicit provisioning or fallback. |
 | `PROJECT_NOT_FOUND` | Target project does not exist; ask an authorized operator to investigate. |
+| `PROJECT_MISMATCH` | The active binding selects a different project from `expected_project_id`; stop the pending mutation and verify the intended target. Never substitute a new UUID to retry an old mutation. |
 | `PROJECT_ARCHIVED` | Ordinary memory operations disabled; reactivation requires approval. |
 | `PROJECT_BLOCKED` | Project deletion is pending; stop ordinary operations. |
 | `RECOVERY_REQUIRED` | Deletion recovery remains blocked; refer to operator. |
@@ -50,9 +51,11 @@ Other failures may be transport, cancellation, client approval, authentication, 
 
 ## Safe recovery patterns
 
-**Hash conflict:** Reread the exact entire note in the same context. Compare its updated content with the intended revision, merge carefully, obtain a new `content_hash`, and retry only if the combined change is justified. Incompatible decisions or uncertain authority require user input.
+**Hash conflict:** Reread the exact entire note in the same context and verify that its `project_id` matches the originally intended project. Compare its updated content with the intended revision, merge carefully, obtain a new `content_hash`, and retry only if the combined change is justified. Incompatible decisions or uncertain authority require user input.
 
-**Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/delete failed. Inspect the exact target via `read_memory` or appropriate inventory when possible and verify the current state. Do not blindly repeat a mutation or claim it succeeded.
+**Project mismatch:** Stop scoped mutations based on the obsolete route. Verify the intended project with the user or trusted task configuration. A new UUID requires a newly justified operation, not an automatic retry.
+
+**Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/delete failed. Inspect the exact target via `read_memory` or appropriate inventory when possible and verify both the original project UUID and current state. If the binding changed or cannot be resolved, the original mutation outcome remains unknown. Do not blindly repeat a mutation or claim it succeeded.
 
 **Unbound/archived context:** Stop scoped memory operations in that context and continue the user's main task without memory if practical. Administrative read-only diagnostics (`resolve_context`, `list_projects`, `list_context_bindings`) may help an operator, but never authorize you to select a different project.
 

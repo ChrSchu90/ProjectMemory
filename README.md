@@ -27,7 +27,7 @@ ProjectMemory does not guess which project a request belongs to. An unknown or u
 - **Direct text search:** [ripgrep](https://github.com/BurntSushi/ripgrep) searches the Markdown files, with simple text queries and optional advanced filters or regular expressions. There are no embeddings, vector databases, or semantic search models.
 - **Self-hosted and lightweight:** A single .NET service, suitable for a private Docker deployment. The server does not need a GPU, external AI provider, or separately hosted search service.
 - **One endpoint, multiple projects:** Trusted MCP clients can work with different projects through the same service without configuring a separate server for every project.
-- **Careful updates:** Project-level coordination and content-hash checks help prevent concurrent changes from silently overwriting each other.
+- **Careful updates:** Project-level coordination, expected project UUIDs and content-hash checks help prevent unintended writes after context reassignment or concurrent file changes.
 
 The result is a memory store you can understand, inspect, and back up without introducing a complex search or data platform.
 
