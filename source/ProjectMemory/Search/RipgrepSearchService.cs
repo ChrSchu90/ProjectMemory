@@ -44,7 +44,7 @@ internal sealed class RipgrepSearchService : IDisposable
     /// <param name="manager">Revalidates project authorization under reader admission.</param>
     /// <param name="store">Managed storage boundary.</param>
     public RipgrepSearchService(MemoryManager manager, MemoryFileStore store)
-        : this(manager, store, DefaultExecutable(), TimeSpan.FromSeconds(10)) { }
+        : this(manager, store, DefaultExecutable(), TimeSpan.FromSeconds(20)) { }
 
     /// <summary>
     /// Creates an adapter with a trusted executable and deadline.

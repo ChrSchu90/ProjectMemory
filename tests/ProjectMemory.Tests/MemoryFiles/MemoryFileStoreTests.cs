@@ -402,10 +402,10 @@ public sealed class MemoryFileStoreTests
         {
             if (point == LifecycleCheckpoint.ScanEntry)
             {
-                Thread.Sleep(TimeSpan.FromMilliseconds(5100));
+                Thread.Sleep(TimeSpan.FromMilliseconds(10100));
             }
         };
-        Refused(() => _store.List(_project, "nested", 0, 1, default), ErrorCode.ScanLimit, new(ErrorReason.DirectoryScanTime, 5000, ErrorUnit.Milliseconds));
+        Refused(() => _store.List(_project, "nested", 0, 1, default), ErrorCode.ScanLimit, new(ErrorReason.DirectoryScanTime, 10000, ErrorUnit.Milliseconds));
 
         using var cancelled = new CancellationTokenSource();
         _observe = point =>

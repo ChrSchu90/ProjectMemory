@@ -35,7 +35,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     private const int MaximumTreeDepth = 128;
     private const int MaximumPreflightEntries = 100_000;
     private static readonly TimeSpan PreflightDuration = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan ScanDuration = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ScanDuration = TimeSpan.FromSeconds(10);
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     #endregion

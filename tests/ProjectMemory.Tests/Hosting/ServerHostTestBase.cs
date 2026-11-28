@@ -275,7 +275,7 @@ public abstract class ServerHostTestBase
         public HttpClient CreateClient(string? token = null)
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-            var client = new HttpClient { BaseAddress = new Uri(address), Timeout = TimeSpan.FromSeconds(15) };
+            var client = new HttpClient { BaseAddress = new Uri(address), Timeout = TimeSpan.FromSeconds(30) };
 
             if (!string.IsNullOrEmpty(token))
             {
