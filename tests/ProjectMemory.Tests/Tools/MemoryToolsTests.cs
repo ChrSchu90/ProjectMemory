@@ -286,6 +286,30 @@ public sealed class MemoryToolsTests : ServerHostTestBase
     }
 
     /// <summary>
+    /// Verifies that MCP rejects NUL-containing creates and updates with a typed error and preserves existing content.
+    /// </summary>
+    /// <returns>A task that completes after checking the MCP results and stored bytes.</returns>
+    [TestMethod]
+    public async Task NulContentReturnsInvalidContent()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+        var id = await ProjectAsync(client, Context);
+        var args = new { context_id = Context, path = Note };
+        var file = Path.Combine(fixture.Root, "projects", id, Note);
+        var rejected = await CallToolAsync(client, "create_memory", new { args.context_id, args.path, content = "before\0after" }, error: "INVALID_CONTENT");
+        Assert.AreEqual("Memory content must not contain NUL (U+0000) characters.", rejected.GetProperty("error").GetProperty("message").GetString());
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(file)!));
+        const string content = "Grüße 🌍\r\n";
+        var created = await CallToolAsync(client, "create_memory", new { args.context_id, args.path, content });
+        await CallToolAsync(client, "update_memory", new { args.context_id, args.path, content = "\0", expected_content_hash = HashFrom(created) }, error: "INVALID_CONTENT");
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(content), await File.ReadAllBytesAsync(file));
+        var read = await CallToolAsync(client, "read_memory", args);
+        Assert.AreEqual(content, read.GetProperty("data").GetProperty("content").GetString());
+        Assert.AreEqual(HashFrom(created), HashFrom(read));
+    }
+
+    /// <summary>
     /// Verifies that conditional Markdown operations and project deletion preserve file contents and project isolation.
     /// </summary>
     /// <returns>A task that completes after verifying the workflow through MCP.</returns>

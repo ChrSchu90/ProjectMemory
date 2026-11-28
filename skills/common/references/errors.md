@@ -35,6 +35,7 @@ This is an **illustrative documented error shape**, not a recorded invocation. D
 | `UNSAFE_PATH` | Unsafe storage entry or path; stop and escalate, do not bypass validation. |
 | `MEMORY_NOT_FOUND` | Exact note absent; check scope/name with user, not another project. |
 | `CONTENT_TOO_LARGE` | Content over the 1 MiB UTF-8 limit; split coherently when appropriate. |
+| `INVALID_CONTENT` | Creation or replacement contains NUL (U+0000); correct the content before writing. |
 | `INVALID_ENCODING` | Markdown must be valid UTF-8 text; investigate content. |
 | `STORAGE_UNAVAILABLE` | Server/storage problem; report without exposing infrastructure details. |
 | `INVALID_PATTERN` | Search pattern or glob invalid; simplify/correct it. |

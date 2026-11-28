@@ -59,6 +59,7 @@ internal sealed record AdministrationResponse<TData>(string ContractVersion, boo
         "UNSAFE_PATH" => "The storage entry cannot be accessed safely.",
         "MEMORY_NOT_FOUND" => "The selected memory does not exist.",
         "CONTENT_TOO_LARGE" => "Memory content exceeds the byte limit.",
+        "INVALID_CONTENT" => "Memory content must not contain NUL (U+0000) characters.",
         "INVALID_ENCODING" => "Memory content must be valid UTF-8 text.",
         "SEARCH_IO" => "Search process communication failed.",
         "SEARCH_PROTOCOL" => "Search returned invalid data.",

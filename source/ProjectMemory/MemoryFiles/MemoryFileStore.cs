@@ -88,7 +88,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     /// </summary>
     /// <param name="id">The revalidated active project.</param>
     /// <param name="path">The validated memory address.</param>
-    /// <param name="content">The complete replacement text.</param>
+    /// <param name="content">The complete replacement text without NUL characters.</param>
     /// <param name="expected">The expected raw hash, or null for exclusive creation.</param>
     /// <param name="token">Cancellation before publication.</param>
     /// <returns>The exact path and published raw hash.</returns>
@@ -96,6 +96,8 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     {
         if (content.Length > MaximumBytes || Utf8.GetByteCount(content) > MaximumBytes)
             throw new MemoryFileException("CONTENT_TOO_LARGE");
+        if (content.Contains('\0'))
+            throw new MemoryFileException("INVALID_CONTENT");
         token.ThrowIfCancellationRequested();
         var bytes = Utf8.GetBytes(content);
         var file = MemoryPath(id, path, create: expected is null);

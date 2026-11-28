@@ -12,14 +12,14 @@
 
 Every memory is a plain UTF-8 `.md` file addressed by its **exact project-relative path** within a selected server-owned project UUID root. Valid file paths are slash-separated, at most 16 components and 1,024 UTF-8 bytes in total; no component may be empty or start/end with a dot or space, and components use permitted letters, numbers, spaces, dots, hyphens, and underscores. Each component is at most 255 UTF-8 bytes. Prefer portable names that avoid Windows reserved device names such as `CON.md`, `NUL.md`, `COM1.md` or a parent folder named `AUX`; these are invalid on Windows. Do not supply absolute paths, `..`, a host storage root, titles, note UUIDs, or permalinks as selectors.
 
-Keep notes reasonably small and avoid NUL characters: search excludes NUL-containing files even if the service accepts them for storage. No mandatory frontmatter, structured observation schema, database note index, graph, note lifecycle state, or server-side note ranking exists. User documentation conventions take priority; see [Note conventions](note-conventions.md) for optional defaults.
+Keep notes reasonably small. Creation and updates reject NUL (U+0000) characters with `INVALID_CONTENT`. Existing or offline-imported NUL-containing files remain excluded from search; they may still be read, repaired with NUL-free replacement content, or explicitly deleted using the existing hash checks. No mandatory frontmatter, structured observation schema, database note index, graph, note lifecycle state, or server-side note ranking exists. User documentation conventions take priority; see [Note conventions](note-conventions.md) for optional defaults.
 
 ## Create without duplicates
 
 1. Work only in the correctly bound context selected according to the active task's identity rules.
 2. Identify durable content worth retaining; do not store the chat transcript, transient guesses, redundant copies of external source documents, or secrets.
 3. Search/list for existing notes on the subject. Read an appropriate existing note and **update** it instead of creating a near duplicate.
-4. If no suitable note exists, choose a descriptive topic-based relative `.md` path that fits the user's conventions and call `create_memory(context_id, path, content)` with complete English Markdown, at most 1,048,576 UTF-8 bytes.
+4. If no suitable note exists, choose a descriptive topic-based relative `.md` path that fits the user's conventions and call `create_memory(context_id, path, content)` with complete English Markdown without NUL characters, at most 1,048,576 UTF-8 bytes.
 5. Check the application envelope for success. `ALREADY_EXISTS` means the name now exists; inspect it and decide whether to incorporate the new finding, not overwrite blindly.
 
 ## Full-file CAS update

@@ -455,6 +455,52 @@ public sealed class MemoryFileStoreTests
     }
 
     /// <summary>
+    /// Verifies that NUL-containing writes are refused before creating directories or changing existing bytes.
+    /// </summary>
+    [TestMethod]
+    public void RejectsNulContentWithoutStorageChanges()
+    {
+        Refused(() => _store.Write(_project, "new/nested/file.md", "before\0after", null, default), "INVALID_CONTENT");
+        Assert.IsFalse(Directory.Exists(Path.Combine(Path.GetDirectoryName(_parent)!, "new")));
+
+        const string content = "Grüße 🌍\r\n";
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var file = Path.Combine(_parent, "file.md");
+        var bytes = File.ReadAllBytes(file);
+        Refused(() => _store.Write(_project, PathInProject, "\0", created.ContentHash, default), "INVALID_CONTENT");
+        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(file));
+        CollectionAssert.AreEqual(new[] { file }, Directory.GetFiles(_parent));
+        var read = _store.Read(_project, PathInProject, 1, int.MaxValue);
+        Assert.AreEqual(content, read.Content);
+        Assert.AreEqual(created.ContentHash, read.ContentHash);
+    }
+
+    /// <summary>
+    /// Verifies that existing NUL-containing notes remain readable, repairable and removable despite search exclusion.
+    /// </summary>
+    [TestMethod]
+    public void LegacyNulContentCanBeRepairedOrDeleted()
+    {
+        var file = Path.Combine(_parent, "file.md");
+        var bytes = Encoding.UTF8.GetBytes("before\0after");
+        File.WriteAllBytes(file, bytes);
+        long consumed = 0;
+        Assert.IsFalse(_store.EligibleForSearch(file, ref consumed));
+        var original = _store.Read(_project, PathInProject, 1, 1);
+        Assert.AreEqual("before\0after", original.Content);
+        Assert.AreEqual(Convert.ToHexStringLower(SHA256.HashData(bytes)), original.ContentHash);
+        var repaired = _store.Write(_project, PathInProject, "before after", original.ContentHash, default);
+        Assert.IsTrue(_store.EligibleForSearch(file, ref consumed));
+        Assert.AreEqual("before after", _store.Read(_project, PathInProject, 1, 1).Content);
+        _store.Delete(_project, PathInProject, repaired.ContentHash, default);
+        Assert.IsFalse(File.Exists(file));
+
+        File.WriteAllBytes(file, bytes);
+        _store.Delete(_project, PathInProject, original.ContentHash, default);
+        Assert.IsFalse(File.Exists(file));
+    }
+
+    /// <summary>
     /// Verifies that Windows device names are rejected as invalid memory paths without changing Linux addressing.
     /// </summary>
     [TestMethod]
