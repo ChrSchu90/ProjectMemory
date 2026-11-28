@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Text.Json.Nodes;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Tools;
 
 /// <summary>Optional pattern controls shared by the query and all alternatives.</summary>
 /// <param name="Syntax">Pattern syntax.</param>
@@ -15,10 +16,10 @@ using ProjectMemory.MemoryFiles;
 /// <param name="Invert">Select nonmatching records.</param>
 /// <param name="Multiline">Permit newline-spanning regex.</param>
 internal sealed record SearchMatch(
-    [property: Description("literal (default) or regex.")] string Syntax = "literal",
-    [property: Description("default or explicit pcre2 for regex look-around and backreferences.")] string Engine = "default",
-    [property: Description("ignore (default), sensitive, or ripgrep smart case.")] string Case = "ignore",
-    [property: Description("any, word, or whole line.")] string Boundary = "any",
+    [property: Description("literal (default) or regex.")] SearchSyntax Syntax = SearchSyntax.Literal,
+    [property: Description("default or explicit pcre2 for regex look-around and backreferences.")] SearchEngine Engine = SearchEngine.Default,
+    [property: Description("ignore (default), sensitive, or ripgrep smart case.")] SearchCase Case = SearchCase.Ignore,
+    [property: Description("any, word, or whole line.")] SearchBoundary Boundary = SearchBoundary.Any,
     [property: Description("Up to 8 additional OR patterns.")] string[]? Alternatives = null,
     [property: Description("Select nonmatching lines. Incompatible with multiline.")] bool Invert = false,
     [property: Description("Allow regex matches spanning lines.")] bool Multiline = false);
@@ -44,12 +45,12 @@ internal sealed record SearchFiles(
 /// <param name="Limit">Maximum returned rows.</param>
 /// <param name="MaxHitsPerFile">Requested per-file record cap.</param>
 internal sealed record SearchOutput(
-    [property: Description("lines, files or counts. Counts separate match records and submatch occurrences.")] string View = "lines",
+    [property: Description("lines, files or counts. Counts separate match records and submatch occurrences.")] SearchView View = SearchView.Lines,
     [property: Description("Preceding lines per match, 0–8, lines view only.")] int Before = 0,
     [property: Description("Following lines per match, 0–8, lines view only.")] int After = 0,
     [property: Description("Rows skipped after sorting and projection, 0–100000.")] int Offset = 0,
-    [property: Description("Rows per page, 1–200.")] int Limit = SearchRequest.DefaultPageLimit,
-    [property: Description("Keep the first 1–1000 matching records per file before projection.")] int? MaxHitsPerFile = null);
+    [property: Description("Rows per page, 1–200. Limits the response, not the scan budget.")] int Limit = SearchRequest.DefaultPageLimit,
+    [property: Description("Keep the first 1–1000 matching records per file before projection. Does not cap the underlying scan.")] int? MaxHitsPerFile = null);
 
 /// <summary>Validated request shared by selection, process invocation and projection.</summary>
 /// <param name="Query">Primary pattern.</param>
@@ -111,11 +112,6 @@ internal sealed record SearchRequest(string Query, string Folder, string? File, 
         }
 
         var match = groups["match"]!["properties"]!;
-        match["syntax"]!["enum"] = new JsonArray("literal", "regex");
-        match["engine"]!["enum"] = new JsonArray("default", "pcre2");
-        match["case"]!["enum"] = new JsonArray("ignore", "sensitive", "smart");
-        match["boundary"]!["enum"] = new JsonArray("any", "word", "line");
-        groups["output"]!["properties"]!["view"]!["enum"] = new JsonArray("lines", "files", "counts");
         var files = groups["files"]!["properties"]!;
         var output = groups["output"]!["properties"]!;
         groups["query"]!["minLength"] = 1;
@@ -149,16 +145,16 @@ internal sealed record SearchRequest(string Query, string Folder, string? File, 
         static bool Glob(string s) => !string.IsNullOrEmpty(s) && s.Length <= MaximumGlobLength && !s.Any(char.IsControl)
             && s[0] is not ('!' or '/' or '#') && !s.Contains('\\') && !s.Split('/').Contains("..");
         if (!Pattern(Query) || Match.Alternatives is { Length: > MaximumListItems } || Match.Alternatives?.All(Pattern) == false
-            || Match.Syntax is not ("literal" or "regex") || Match.Engine is not ("default" or "pcre2")
-            || Match.Case is not ("ignore" or "sensitive" or "smart") || Match.Boundary is not ("any" or "word" or "line")
-            || (Match.Syntax == "literal" && (Match.Engine == "pcre2" || Match.Multiline)) || (Match.Invert && Match.Multiline)
+            || !Enum.IsDefined(Match.Syntax) || !Enum.IsDefined(Match.Engine)
+            || !Enum.IsDefined(Match.Case) || !Enum.IsDefined(Match.Boundary)
+            || (Match.Syntax == SearchSyntax.Literal && (Match.Engine == SearchEngine.Pcre2 || Match.Multiline)) || (Match.Invert && Match.Multiline)
             || Files.Include is { Length: > MaximumListItems } || Files.Exclude is { Length: > MaximumListItems }
             || Files.Include?.All(Glob) == false || Files.Exclude?.All(Glob) == false || Files.MaxDepth is < 1 or > MaximumDepth
             || (File is not null && (Folder.Length != 0 || Files != new SearchFiles()))
-            || Output.View is not ("lines" or "counts" or "files") || Output.Before is < 0 or > MaximumContextLines || Output.After is < 0 or > MaximumContextLines
-            || (Output.View != "lines" && (Output.Before != 0 || Output.After != 0))
+            || !Enum.IsDefined(Output.View) || Output.Before is < 0 or > MaximumContextLines || Output.After is < 0 or > MaximumContextLines
+            || (Output.View != SearchView.Lines && (Output.Before != 0 || Output.After != 0))
             || Output.Offset is < 0 or > MaximumOffset || Output.Limit is < 1 or > MaximumPageLimit || Output.MaxHitsPerFile is < 1 or > MaximumHitsPerFile)
-            throw new MemoryFileException("INVALID_ARGUMENT");
+            throw new MemoryFileException(ErrorCode.InvalidArgument);
     }
 
     #endregion
@@ -169,6 +165,7 @@ internal sealed record SearchRequest(string Query, string Folder, string? File, 
 }
 
 /// <summary>A page of one requested projection with shared context lines for that page.</summary>
+/// <param name="ProjectId">The revalidated project UUID.</param>
 /// <param name="View">Selected view.</param>
 /// <param name="Matches">Matching records for the lines view.</param>
 /// <param name="Files">Paths for the files view.</param>
@@ -178,8 +175,9 @@ internal sealed record SearchRequest(string Query, string Folder, string? File, 
 /// <param name="Limit">Applied page size.</param>
 /// <param name="HasMore">More eligible rows exist.</param>
 /// <param name="LimitedByRequest">A per-file cap omitted at least one record.</param>
-internal sealed record MemorySearchResult(string View, MemorySearchHit[] Matches, string[] Files, SearchCount[] Counts,
+internal sealed record MemorySearchResult(Guid ProjectId, SearchView View, MemorySearchHit[] Matches, string[] Files, SearchCount[] Counts,
     SearchContext[] Context, int Offset, int Limit, bool HasMore, bool LimitedByRequest);
+
 /// <summary>
 /// A single ripgrep match record.
 /// </summary>
@@ -190,12 +188,14 @@ internal sealed record MemorySearchResult(string View, MemorySearchHit[] Matches
 /// <param name="ExcerptTruncated">The excerpt omits text.</param>
 /// <param name="Submatches">Byte spans in the original UTF-8 record.</param>
 internal sealed record MemorySearchHit(string Path, int Line, int EndLine, string Excerpt, bool ExcerptTruncated, SearchSpan[] Submatches);
+
 /// <summary>
 /// A half-open UTF-8 byte range.
 /// </summary>
 /// <param name="StartByte">Inclusive byte offset.</param>
 /// <param name="EndByte">Exclusive byte offset.</param>
 internal sealed record SearchSpan(int StartByte, int EndByte);
+
 /// <summary>
 /// Match counts for one path.
 /// </summary>
@@ -203,6 +203,7 @@ internal sealed record SearchSpan(int StartByte, int EndByte);
 /// <param name="Records">Retained match events.</param>
 /// <param name="Occurrences">Individual submatches.</param>
 internal sealed record SearchCount(string Path, int Records, int Occurrences);
+
 /// <summary>
 /// A context line shared by page hits.
 /// </summary>

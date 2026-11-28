@@ -27,7 +27,7 @@ ProjectMemory does not guess which project a request belongs to. An unknown or u
 - **Direct text search:** [ripgrep](https://github.com/BurntSushi/ripgrep) searches the Markdown files, with simple text queries and optional advanced filters or regular expressions. There are no embeddings, vector databases, or semantic search models.
 - **Self-hosted and lightweight:** A single .NET service, suitable for a private Docker deployment. The server does not need a GPU, external AI provider, or separately hosted search service.
 - **One endpoint, multiple projects:** Trusted MCP clients can work with different projects through the same service without configuring a separate server for every project.
-- **Careful updates:** Project-level coordination and content-hash checks help prevent concurrent changes from silently overwriting each other.
+- **Careful updates:** Project-level coordination, expected project UUIDs and content-hash checks help prevent unintended writes after context reassignment or concurrent file changes.
 
 The result is a memory store you can understand, inspect, and back up without introducing a complex search or data platform.
 
@@ -79,7 +79,7 @@ docker run --rm --user 1000:1000 \
 
 Native Linux and Windows release archives require an installed **ripgrep 15.2.0 or newer with PCRE2 support**, discoverable as `rg` (or `rg.exe`) on `PATH`. These archives do not bundle ripgrep. Set `ProjectMemory__DataDirectory` to an existing absolute, writable directory when running outside Docker.
 
-Connect a compatible MCP client and explicitly create and bind a project before working with its memories. Client-specific skill sources and instruction templates are available under [`skills/`](skills/README.md); source folders are not standalone installation packages.
+Connect a compatible MCP client and explicitly create and bind a project before working with its memories. Client-specific skill sources and instruction templates are available under [`skills/`](skills/README.md); source folders are not standalone installation packages. `read_memory` returns the full note by default (up to 1 MiB); optional UTF-8 byte pagination and explicit read extents let clients reconstruct complete notes from smaller responses. Search and listing budget failures include structured diagnostics to help clients narrow their requests. See the [MCP interface](skills/common/references/mcp-interface.md) for the exact contract.
 
 ### 🛡️ Operating safely
 

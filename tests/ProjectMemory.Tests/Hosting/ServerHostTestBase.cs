@@ -137,7 +137,9 @@ public abstract class ServerHostTestBase
         Assert.IsTrue(JsonElement.DeepEquals(content, fallback.RootElement));
         if (error is not null)
         {
-            Assert.AreEqual(error, content.GetProperty("error").GetProperty("code").GetString());
+            var failure = content.GetProperty("error");
+            Assert.AreEqual(error, failure.GetProperty("code").GetString());
+            Assert.AreEqual(error is "SCAN_LIMIT" or "SEARCH_TIMEOUT" ? JsonValueKind.Object : JsonValueKind.Null, failure.GetProperty("details").ValueKind);
             Assert.AreEqual(JsonValueKind.Null, content.GetProperty("data").ValueKind);
         }
         else
@@ -273,7 +275,7 @@ public abstract class ServerHostTestBase
         public HttpClient CreateClient(string? token = null)
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-            var client = new HttpClient { BaseAddress = new Uri(address), Timeout = TimeSpan.FromSeconds(15) };
+            var client = new HttpClient { BaseAddress = new Uri(address), Timeout = TimeSpan.FromSeconds(30) };
 
             if (!string.IsNullOrEmpty(token))
             {

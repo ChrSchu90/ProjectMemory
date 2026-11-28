@@ -31,10 +31,11 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     /// <summary>Maximum directory entries examined per request, including ignored names.</summary>
     internal const int MaximumEntries = 4096;
 
+    private const long MaximumCandidateBytes = 16L * MaximumBytes;
     private const int MaximumTreeDepth = 128;
     private const int MaximumPreflightEntries = 100_000;
     private static readonly TimeSpan PreflightDuration = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan ScanDuration = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ScanDuration = TimeSpan.FromSeconds(10);
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     #endregion
@@ -62,25 +63,41 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         => path.EndsWith(".md", StringComparison.Ordinal) && ValidRelativePath(path, 16);
 
     /// <summary>
-    /// Reads full UTF-8 text or a bounded line range and hashes all raw bytes.
+    /// Reads full UTF-8 text or a line range with optional byte pagination and hashes all raw bytes.
     /// </summary>
     /// <param name="id">The revalidated active project ID.</param>
     /// <param name="path">The validated memory address.</param>
     /// <param name="startLine">The first requested line, counting from one.</param>
     /// <param name="lineCount">The maximum number of lines to return.</param>
-    /// <returns>The selected text, address and whole-file hash.</returns>
-    internal MemoryReadResult Read(Guid id, string path, int startLine, int lineCount)
+    /// <param name="byteOffset">Absolute UTF-8 byte offset within the requested range, or null to start at its beginning.</param>
+    /// <param name="maxBytes">Maximum returned UTF-8 bytes (4 through MaximumBytes), or null for the remaining range.</param>
+    /// <returns>The selected text, read extent, address and whole-file hash.</returns>
+    internal MemoryReadResult Read(Guid id, string path, int startLine, int lineCount, int? byteOffset = null, int? maxBytes = null)
     {
         var file = MemoryPath(id, path, create: false);
         RequireFile(file);
         using var stream = OpenRead(file);
         checkpoint?.Invoke(LifecycleCheckpoint.Reading);
         var bytes = ReadBytes(stream);
-        var text = Decode(bytes);
+        RequireValidUtf8(bytes);
 
-        var start = SkipLines(text, 0, startLine - 1);
-        var end = SkipLines(text, start, lineCount);
-        return new MemoryReadResult(path, Hash(bytes), text[start..end]);
+        // LF is a single byte in valid UTF-8, so line and page boundaries share raw byte coordinates.
+        var start = SkipLines(bytes, 0, startLine - 1);
+        var end = SkipLines(bytes, start, lineCount);
+        var offset = byteOffset ?? start;
+        if (offset < start || offset > end || !IsUtf8Boundary(bytes, offset))
+            throw new MemoryFileException(ErrorCode.InvalidArgument);
+
+        var pageEnd = maxBytes.HasValue ? Math.Min(end, offset + maxBytes.Value) : end;
+        // A validated budget of at least four bytes can always accommodate one UTF-8 code point.
+        while (!IsUtf8Boundary(bytes, pageEnd))
+        {
+            pageEnd--;
+        }
+
+        var returnedBytes = pageEnd - offset;
+        return new MemoryReadResult(id, path, Hash(bytes), Utf8.GetString(bytes, offset, returnedBytes), bytes.Length, offset, returnedBytes,
+            offset == 0 && pageEnd == bytes.Length, pageEnd < end ? pageEnd : null);
     }
 
     /// <summary>
@@ -88,28 +105,30 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     /// </summary>
     /// <param name="id">The revalidated active project.</param>
     /// <param name="path">The validated memory address.</param>
-    /// <param name="content">The complete replacement text.</param>
+    /// <param name="content">The complete replacement text without NUL characters.</param>
     /// <param name="expected">The expected raw hash, or null for exclusive creation.</param>
     /// <param name="token">Cancellation before publication.</param>
     /// <returns>The exact path and published raw hash.</returns>
     internal MemoryChangeResult Write(Guid id, string path, string content, string? expected, CancellationToken token)
     {
         if (content.Length > MaximumBytes || Utf8.GetByteCount(content) > MaximumBytes)
-            throw new MemoryFileException("CONTENT_TOO_LARGE");
+            throw new MemoryFileException(ErrorCode.ContentTooLarge);
+        if (content.Contains('\0'))
+            throw new MemoryFileException(ErrorCode.InvalidContent);
         token.ThrowIfCancellationRequested();
         var bytes = Utf8.GetBytes(content);
         var file = MemoryPath(id, path, create: expected is null);
         if (expected is null)
         {
             if (FilePresent(file))
-                throw new MemoryFileException("ALREADY_EXISTS");
+                throw new MemoryFileException(ErrorCode.AlreadyExists);
         }
         else
         {
             RequireHash(file, expected);
         }
 
-        var result = new MemoryChangeResult(path, Hash(bytes));
+        var result = new MemoryChangeResult(id, path, Hash(bytes));
         var temporary = Path.Combine(Path.GetDirectoryName(file)!, ".pm-" + Guid.NewGuid().ToString("N"));
         var settings = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
         if (!OperatingSystem.IsWindows())
@@ -168,7 +187,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         RequireHash(file, expected);
         token.ThrowIfCancellationRequested();
         File.Delete(file);
-        return new MemoryChangeResult(path, expected.ToLowerInvariant());
+        return new MemoryChangeResult(id, path, expected.ToLowerInvariant());
     }
 
     /// <summary>
@@ -194,7 +213,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         }
 
         if (Attributes(source) is not null || Attributes(target) is not null)
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
         checkpoint?.Invoke(LifecycleCheckpoint.Purged);
     }
 
@@ -209,7 +228,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         var quarantined = ExactAttributes(target);
         if (original?.HasFlag(FileAttributes.Directory) == false || quarantined?.HasFlag(FileAttributes.Directory) == false
             || (original is not null && quarantined is not null))
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
         if (quarantined is not null)
         {
             // A restored quarantine can be on a different volume. Prove the current
@@ -235,11 +254,11 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     internal MemoryListResult List(Guid id, string folder, int offset, int limit, CancellationToken token)
     {
         if (offset < 0 || limit is < 1 or > 200)
-            throw new MemoryFileException("INVALID_ARGUMENT");
+            throw new MemoryFileException(ErrorCode.InvalidArgument);
 
         var entries = Scan(id, folder, token);
         var page = entries.Skip(offset).Take(limit).Select(entry => entry.Path).ToArray();
-        return new MemoryListResult(page, offset, limit, entries.Count - offset > limit);
+        return new MemoryListResult(id, page, offset, limit, entries.Count - offset > limit);
     }
 
     /// <summary>Resolves an exact selection using the same managed boundary as listing and reading.</summary>
@@ -278,8 +297,8 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         if (stream.Length > MaximumBytes)
             return false;
         consumed += stream.Length;
-        if (consumed > 16L * MaximumBytes)
-            throw new MemoryFileException("SCAN_LIMIT");
+        if (consumed > MaximumCandidateBytes)
+            throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.CandidateBytes, MaximumCandidateBytes, ErrorUnit.Bytes));
         var bytes = ReadBytes(stream);
         try
         {
@@ -288,7 +307,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             _ = Utf8.GetCharCount(bytes);
             return true;
         }
-        catch (System.Text.DecoderFallbackException)
+        catch (DecoderFallbackException)
         {
             return false;
         }
@@ -310,18 +329,18 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             foreach (var suffix in new[] { "", "-shm", "-wal", "-journal" })
             {
                 if (Attributes(file + suffix)?.HasFlag(FileAttributes.Directory) == true)
-                    throw new MemoryFileException("UNSAFE_PATH");
+                    throw new MemoryFileException(ErrorCode.UnsafePath);
             }
         }
 
         if (Attributes(database.MigrationLockPath)?.HasFlag(FileAttributes.Directory) == true)
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
 
         var visited = 0;
         var projects = InspectRoot("projects");
         var quarantine = InspectRoot("quarantine");
         if (projects.Overlaps(quarantine))
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
         CheckBudget();
         return (projects, quarantine);
 
@@ -333,7 +352,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             if (attributes is null)
                 return ids;
             if (!attributes.Value.HasFlag(FileAttributes.Directory))
-                throw new MemoryFileException("UNSAFE_PATH");
+                throw new MemoryFileException(ErrorCode.UnsafePath);
 
             foreach (var path in Directory.EnumerateFileSystemEntries(parent))
             {
@@ -341,7 +360,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
                 var component = Path.GetFileName(path);
                 if (!entry.HasFlag(FileAttributes.Directory) || !Guid.TryParseExact(component, "D", out var id)
                     || component != id.ToString("D") || id == Guid.Empty)
-                    throw new MemoryFileException("UNSAFE_PATH");
+                    throw new MemoryFileException(ErrorCode.UnsafePath);
                 ids.Add(id);
                 Visit(path, 0);
             }
@@ -352,7 +371,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         void Visit(string directory, int depth)
         {
             if (depth > MaximumTreeDepth)
-                throw new MemoryFileException("UNSAFE_PATH");
+                throw new MemoryFileException(ErrorCode.UnsafePath);
             foreach (var path in Directory.EnumerateFileSystemEntries(directory))
             {
                 if (Inspect(path).HasFlag(FileAttributes.Directory))
@@ -366,14 +385,14 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         {
             visited++;
             CheckBudget();
-            return Attributes(path) ?? throw new MemoryFileException("UNSAFE_PATH");
+            return Attributes(path) ?? throw new MemoryFileException(ErrorCode.UnsafePath);
         }
 
         void CheckBudget()
         {
             token.ThrowIfCancellationRequested();
             if (visited > MaximumPreflightEntries || Stopwatch.GetElapsedTime(started) >= PreflightDuration)
-                throw new MemoryFileException("SCAN_LIMIT");
+                throw new MemoryFileException(ErrorCode.ScanLimit);
         }
     }
 
@@ -411,11 +430,11 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     private void PurgeChildren(string parent, CancellationToken token, int depth)
     {
         if (depth > MaximumTreeDepth)
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
         foreach (var path in Directory.EnumerateFileSystemEntries(parent))
         {
             token.ThrowIfCancellationRequested();
-            var attributes = Attributes(path) ?? throw new MemoryFileException("CONFLICT");
+            var attributes = Attributes(path) ?? throw new MemoryFileException(ErrorCode.Conflict);
             if (attributes.HasFlag(FileAttributes.Directory))
             {
                 PurgeChildren(path, token, depth + 1);
@@ -434,14 +453,14 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.Value.DataDirectory));
         if (Attributes(root) is not { } attributes || !attributes.HasFlag(FileAttributes.Directory))
-            throw new MemoryFileException("STORAGE_UNAVAILABLE");
+            throw new MemoryFileException(ErrorCode.StorageUnavailable);
         return root;
     }
 
     private string MemoryPath(Guid id, string path, bool create)
     {
         if (!ValidPath(path))
-            throw new MemoryFileException("INVALID_PATH");
+            throw new MemoryFileException(ErrorCode.InvalidPath);
         var slash = path.LastIndexOf('/');
         var parent = ProjectFolder(id, slash < 0 ? "" : path[..slash], create);
         return Path.Combine(parent, Leaf(path));
@@ -468,10 +487,10 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         if (ExactAttributes(path) is { } existing)
         {
             if (!existing.HasFlag(FileAttributes.Directory))
-                throw new MemoryFileException("UNSAFE_PATH");
+                throw new MemoryFileException(ErrorCode.UnsafePath);
         }
         else if (!create)
-            throw new MemoryFileException("MEMORY_NOT_FOUND");
+            throw new MemoryFileException(ErrorCode.MemoryNotFound);
         else if (OperatingSystem.IsWindows())
         {
             Directory.CreateDirectory(path);
@@ -497,7 +516,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         }
 
         if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
         return attributes;
     }
 
@@ -509,7 +528,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             // Even on case-folding volumes only the actual ordinal spelling is addressable.
             var parent = Path.GetDirectoryName(path)!;
             if (!Directory.EnumerateFileSystemEntries(parent, Path.GetFileName(path)).Contains(path, StringComparer.Ordinal))
-                throw new MemoryFileException("UNSAFE_PATH");
+                throw new MemoryFileException(ErrorCode.UnsafePath);
         }
 
         return attributes;
@@ -519,14 +538,14 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     {
         var attributes = ExactAttributes(file);
         if (attributes?.HasFlag(FileAttributes.Directory) == true)
-            throw new MemoryFileException("UNSAFE_PATH");
+            throw new MemoryFileException(ErrorCode.UnsafePath);
         return attributes is not null;
     }
 
     private static void RequireFile(string file)
     {
         if (!FilePresent(file))
-            throw new MemoryFileException("MEMORY_NOT_FOUND");
+            throw new MemoryFileException(ErrorCode.MemoryNotFound);
     }
 
     private static FileStream OpenRead(string file) =>
@@ -536,7 +555,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     {
         var length = stream.Length;
         if (length > MaximumBytes)
-            throw new MemoryFileException("CONTENT_TOO_LARGE");
+            throw new MemoryFileException(ErrorCode.ContentTooLarge);
         var bytes = new byte[(int)length];
         stream.ReadExactly(bytes);
         return bytes;
@@ -547,18 +566,19 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         RequireFile(file);
         using var stream = OpenRead(file);
         if (!string.Equals(Hash(ReadBytes(stream)), expected, StringComparison.OrdinalIgnoreCase))
-            throw new MemoryFileException("CONFLICT");
+            throw new MemoryFileException(ErrorCode.Conflict);
     }
 
-    private static string Decode(byte[] bytes)
+    private static void RequireValidUtf8(byte[] bytes)
     {
         try
         {
-            return Utf8.GetString(bytes);
+            // Validate even the bytes outside the returned page, as for a complete read.
+            Utf8.GetCharCount(bytes);
         }
         catch (DecoderFallbackException)
         {
-            throw new MemoryFileException("INVALID_ENCODING");
+            throw new MemoryFileException(ErrorCode.InvalidEncoding);
         }
     }
 
@@ -566,12 +586,14 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private static int SkipLines(string text, int index, int count)
+    private static bool IsUtf8Boundary(byte[] bytes, int index) => index == bytes.Length || (bytes[index] & 0xc0) != 0x80;
+
+    private static int SkipLines(byte[] bytes, int index, int count)
     {
-        while (count-- > 0 && index < text.Length)
+        while (count-- > 0 && index < bytes.Length)
         {
-            var next = text.IndexOf('\n', index);
-            index = next < 0 ? text.Length : next + 1;
+            var next = Array.IndexOf(bytes, (byte)'\n', index);
+            index = next < 0 ? bytes.Length : next + 1;
         }
 
         return index;
@@ -581,14 +603,14 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     {
         var started = Stopwatch.GetTimestamp();
         if (folder.Length > 0 && !ValidRelativePath(folder, 15))
-            throw new MemoryFileException("INVALID_PATH");
+            throw new MemoryFileException(ErrorCode.InvalidPath);
         CheckBudget(started, token);
         string scope;
         try
         {
             scope = ProjectFolder(id, folder, create: false);
         }
-        catch (MemoryFileException ex) when (ex.Code == "MEMORY_NOT_FOUND" && folder.Length == 0)
+        catch (MemoryFileException ex) when (ex.Code == ErrorCode.MemoryNotFound && folder.Length == 0)
         {
             // An active registry project acquires its directory on the first write.
             return [];
@@ -607,12 +629,12 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
             {
                 CheckBudget(started, token);
                 if (++visited > MaximumEntries)
-                    throw new MemoryFileException("SCAN_LIMIT");
+                    throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.DirectoryEntries, MaximumEntries, ErrorUnit.Entries));
                 var name = Path.GetFileName(file);
                 var path = prefix.Length == 0 ? name : prefix + "/" + name;
                 if (!ValidRelativePath(path, 16))
                     continue;
-                var attributes = Attributes(file) ?? throw new MemoryFileException("MEMORY_NOT_FOUND");
+                var attributes = Attributes(file) ?? throw new MemoryFileException(ErrorCode.MemoryNotFound);
                 if (attributes.HasFlag(FileAttributes.Directory))
                 {
                     if (depth < maxDepth && ValidRelativePath(path, 15))
@@ -633,7 +655,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     {
         token.ThrowIfCancellationRequested();
         if (Stopwatch.GetElapsedTime(started) >= ScanDuration)
-            throw new MemoryFileException("SCAN_LIMIT");
+            throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.DirectoryScanTime, (long)ScanDuration.TotalMilliseconds, ErrorUnit.Milliseconds));
     }
 
     #endregion

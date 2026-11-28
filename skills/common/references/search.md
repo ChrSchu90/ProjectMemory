@@ -75,16 +75,36 @@ The service validates glob patterns and incompatibilities. Do not pass CLI flags
 
 ## Output projections
 
-All three views share `data.view`, `offset`, `limit`, `has_more`, and `limited_by_request`:
+All three views share `data.project_id`, `view`, `offset`, `limit`, `has_more`, and `limited_by_request`:
 
 - **`lines`**: `data.matches` contains objects with `path`, `line`, `end_line`, `excerpt`, `excerpt_truncated`, `submatches`. Each submatch has `start_byte` and `end_byte` as half-open byte offsets **within the original UTF-8 match record**, not absolute file byte offsets. `data.context` contains deduplicated surrounding lines (`path`, `line`, `text`, `truncated`) for this page when requested.
 - **`files`**: `data.files` contains matching project-relative path strings, sorted for pagination.
 - **`counts`**: `data.counts` contains `{path, records, occurrences}`. `records` counts matching records; `occurrences` counts individual submatches, which may differ. If `max_hits_per_file` is set, counts reflect the retained records, not all possible hits.
 
-`has_more` means there are additional **eligible projected rows** beyond this page. `limited_by_request` means the per-file record cap discarded matches; a page with `has_more=false` is **not** necessarily exhaustive if this flag is true. Paging queries are live and are not immutable snapshots: concurrent authorized writes may change results between pages. When more rows are needed, advance `offset` by the number of rows actually returned for the same query and options; avoid silently combining changed queries or treating pages as a stable snapshot.
+`has_more` means there are additional **eligible projected rows** beyond this page. `limited_by_request` means the per-file record cap discarded matches; a page with `has_more=false` is **not** necessarily exhaustive if this flag is true. Paging queries are live and are not immutable snapshots: concurrent authorized writes may change results between pages. Require the same project UUID across pages and subsequent related reads; stop if the project changes. When more rows are needed, advance `offset` by the number of rows actually returned for the same query and options; avoid silently combining changed queries or treating pages as a stable snapshot.
 
 ## Limits, errors, and completeness
 
-Search is bounded by project scope, exact path validation, Markdown-only selection, file-size and scan budgets, a ten-second deadline (including search admission), and four concurrent search slots. The source currently limits full scan traversal to 4,096 inspected directory entries, a five-second directory scan budget, and 16 MiB of eligible file bytes. Individual Markdown files exceeding 1 MiB or containing invalid UTF-8/NUL bytes are not searchable. Therefore even a successful empty result only describes eligible files within the requested scope. Excerpts and context lines may be clipped; always use `read_memory` for complete content.
+Search is bounded by project scope, exact path validation, Markdown-only selection, file-size and scan budgets, a twenty-second deadline (including search admission), and four concurrent search slots. The source currently limits full scan traversal to 4,096 inspected directory entries, a ten-second directory scan budget, and 16 MiB of inspected candidate bytes (including inspected files that are ineligible). Individual Markdown files exceeding 1 MiB or containing invalid UTF-8/NUL bytes are not searchable. Therefore even a successful empty result only describes eligible files within the requested scope. Excerpts and context lines may be clipped; always use `read_memory` for complete content.
 
-`INVALID_ARGUMENT`, `INVALID_PATTERN`, `SCAN_LIMIT`, `SEARCH_TIMEOUT`, `SEARCH_UNAVAILABLE`, `SEARCH_IO`, `SEARCH_PROTOCOL`, and `SEARCH_FAILED` are tool failures, **not** proof of an empty search result. For oversized responses, reduce `output.limit` or context lines, or use `output.view: files` or `counts`. Output projection and `max_hits_per_file` are applied after collecting matches; they do not reliably reduce the scan budget. For `SCAN_LIMIT` or `SEARCH_TIMEOUT`, narrow `folder`, select an exact `file`, reduce `files.max_depth`, or use a more selective pattern. Include/exclude filters can reduce candidate text search but are applied after the initial managed directory selection, so they do not prevent a directory traversal limit. Retry only when appropriate. Never imply an incomplete scan or a capped result is exhaustive. Read-only search cannot change any Markdown file or create a binding.
+`INVALID_ARGUMENT`, `INVALID_PATTERN`, `SCAN_LIMIT`, `SEARCH_TIMEOUT`, `SEARCH_UNAVAILABLE`, `SEARCH_IO`, `SEARCH_PROTOCOL`, and `SEARCH_FAILED` are tool failures, **not** proof of an empty search result. For oversized responses, reduce `output.limit` or context lines, or use `output.view: files` or `counts`. Output projection and `max_hits_per_file` are applied after collecting matches; they do not reliably reduce the scan budget. For `SCAN_LIMIT` or `SEARCH_TIMEOUT`, use `error.details.reason` to select an appropriate recovery step (see below). Include/exclude filters can reduce candidate text search but are applied after the initial managed directory selection, so they do not prevent a directory traversal limit. Retry only when appropriate. Never imply an incomplete scan or a capped result is exhaustive. Read-only search cannot change any Markdown file or create a binding.
+
+### Budget-specific recovery
+
+`error.details` reports `reason`, `limit`, and `unit` on budget failures. The thresholds below are the current production defaults; prefer the actual returned value. A failed operation returns no partial data.
+
+| Reason | Limit | Unit | Recovery |
+| --- | ---: | --- | --- |
+| `directory_entries` | 4096 | `entries` | Narrow `folder`, reduce `files.max_depth` for search, or select an exact `file`. |
+| `directory_scan_time` | 10000 | `milliseconds` | Narrow the directory scope. |
+| `candidate_bytes` | 16777216 | `bytes` | Narrow the folder or include/exclude selection, or select an exact file. |
+| `ignore_file_bytes` | 65536 | `bytes` | Report the oversized ignore rules; do not bypass them without authorization. |
+| `stdout_bytes` | 4194304 | `bytes` | Narrow the search scope or use a more selective pattern. |
+| `stderr_bytes` | 32768 | `bytes` | Report the process failure; refer persistent failures to the operator. |
+| `record_bytes` | 262144 | `bytes` | Read a known relevant file directly (use optional byte pagination when needed), or narrow the pattern/scope. |
+| `records` | 20000 | `records` | Narrow the scope or pattern. |
+| `submatches` | 16384 | `submatches` | Use a more selective pattern or narrower scope. |
+| `context_lines` | 20000 | `lines` | Reduce `output.before`/`output.after`, or narrow the scope/pattern. This is the maximum number of distinct (path, line number) pairs collected for context, including match lines, across the search. Returned context is only the requested page projection. |
+| `deadline` | 20000 | `milliseconds` | Narrow the scope, or retry if temporary contention is plausible; the deadline includes slot and project-lock admission. |
+
+All reasons except `deadline` use `SCAN_LIMIT`; `deadline` uses `SEARCH_TIMEOUT`. The stdout and record-count budgets are cumulative over the search's ripgrep invocations, whereas stderr and individual record-size budgets apply per process or record. Directory entry and scan-time reasons also apply to `list_memories`. Never treat a budget error as a successful empty result.

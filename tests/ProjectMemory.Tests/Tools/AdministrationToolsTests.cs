@@ -60,7 +60,7 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
         using var client = host.CreateClient(token);
         var id = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "transport" }, protocol));
         await CallToolAsync(client, "bind_context", new { context_id = context, project_id = id }, protocol);
-        await CallToolAsync(client, "create_memory", new { context_id = context, path, content = "needle" }, protocol);
+        await CallToolAsync(client, "create_memory", new { context_id = context, expected_project_id = id, path, content = "needle" }, protocol);
         await CallToolAsync(client, "unbind_context", new { context_id = context, project_id = id }, protocol, "INVALID_ARGUMENT");
 
         if (token is not null)
@@ -171,7 +171,9 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
     {
         await using var fixture = await Fixture.StartAsync();
         using var client = fixture.CreateClient();
-        var a = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "a" }));
+        var created = await CallToolAsync(client, "create_project", new { project_name = "a" });
+        Assert.AreEqual("active", created.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
+        var a = ProjectId(created);
 
         var b = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "b" }));
 
@@ -217,6 +219,7 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
 
         Assert.IsTrue(page.GetProperty("data").GetProperty("has_more").GetBoolean());
         Assert.AreEqual(a, page.GetProperty("data").GetProperty("projects")[0].GetProperty("project_id").GetString());
+        Assert.AreEqual("active", page.GetProperty("data").GetProperty("projects")[0].GetProperty("status").GetString());
         var next = await CallToolAsync(client, "list_projects", new { limit = 1, offset = 1 });
 
         Assert.IsFalse(next.GetProperty("data").GetProperty("has_more").GetBoolean());
@@ -233,6 +236,9 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
 
         Assert.AreEqual(a, ProjectId(archived));
         Assert.AreEqual("archived", archived.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
+        var archivedPage = await CallToolAsync(client, "list_projects", new { limit = 1 });
+        Assert.AreEqual(a, archivedPage.GetProperty("data").GetProperty("projects")[0].GetProperty("project_id").GetString());
+        Assert.AreEqual("archived", archivedPage.GetProperty("data").GetProperty("projects")[0].GetProperty("status").GetString());
         Assert.IsFalse((await CallToolAsync(client, "archive_project", new { project_id = a })).GetProperty("data").GetProperty("changed").GetBoolean());
 
         await CallToolAsync(client, "resolve_context", new { context_id = "chat:Portal" }, error: "PROJECT_ARCHIVED");
@@ -245,7 +251,9 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
 
         Assert.AreEqual(3, (await CallToolAsync(client, "list_context_bindings", new { project_id = a })).GetProperty("data").GetProperty("bindings").GetArrayLength());
 
-        Assert.AreEqual(a, ProjectId(await CallToolAsync(client, "reactivate_project", new { project_id = a })));
+        var reactivated = await CallToolAsync(client, "reactivate_project", new { project_id = a });
+        Assert.AreEqual(a, ProjectId(reactivated));
+        Assert.AreEqual("active", reactivated.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
 
         Assert.AreEqual(a, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "chat:Portal" })));
 

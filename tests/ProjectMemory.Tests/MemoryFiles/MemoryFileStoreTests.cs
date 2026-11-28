@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Configuration;
 using ProjectMemory.MemoryFiles;
 using ProjectMemory.Search;
+using ProjectMemory.Tools;
 
 /// <summary>
 /// Exercises managed file publication, recovery and validation boundaries on private fixtures.
@@ -104,14 +105,14 @@ public sealed class MemoryFileStoreTests
         }
 
         var hash = Convert.ToHexStringLower(SHA256.HashData("outside"u8));
-        Refused(() => _store.Read(_project, PathInProject, 1, 1), "UNSAFE_PATH");
-        Refused(() => _store.Write(_project, PathInProject, "new", hash, default), "UNSAFE_PATH");
-        Refused(() => _store.Write(_project, PathInProject, "new", null, default), "UNSAFE_PATH");
-        Refused(() => _store.Delete(_project, PathInProject, hash, default), "UNSAFE_PATH");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1), ErrorCode.UnsafePath);
+        Refused(() => _store.Write(_project, PathInProject, "new", hash, default), ErrorCode.UnsafePath);
+        Refused(() => _store.Write(_project, PathInProject, "new", null, default), ErrorCode.UnsafePath);
+        Refused(() => _store.Delete(_project, PathInProject, hash, default), ErrorCode.UnsafePath);
         if (kind != "directory")
         {
-            Refused(() => _store.List(_project, "", 0, 50, default), "UNSAFE_PATH");
-            Refused(() => Search("outside", "", 0, 50, default), "UNSAFE_PATH");
+            Refused(() => _store.List(_project, "", 0, 50, default), ErrorCode.UnsafePath);
+            Refused(() => Search("outside", "", 0, 50, default), ErrorCode.UnsafePath);
         }
         Assert.AreEqual("outside", File.ReadAllText(outside));
         Assert.HasCount(1, Directory.GetFileSystemEntries(_parent));
@@ -156,7 +157,7 @@ public sealed class MemoryFileStoreTests
         Assert.ThrowsExactly<IOException>(() => _store.Write(_project, PathInProject, after, old.ContentHash, default));
         Assert.AreEqual(before, pinned.ReadToEnd());
         Assert.AreEqual(after, File.ReadAllText(file));
-        Refused(() => _store.Delete(_project, PathInProject, old.ContentHash, default), "CONFLICT");
+        Refused(() => _store.Delete(_project, PathInProject, old.ContentHash, default), ErrorCode.Conflict);
         Assert.HasCount(1, Directory.GetFiles(_parent));
     }
 
@@ -312,8 +313,8 @@ public sealed class MemoryFileStoreTests
     public void NavigationRefusesLinkedFolder(string folder)
     {
         Directory.CreateSymbolicLink(Path.Combine(Path.GetDirectoryName(_parent)!, "redirect"), _outside);
-        Refused(() => _store.List(_project, folder, 0, 1, default), "UNSAFE_PATH");
-        Refused(() => Search("outside", folder, 0, 1, default), "UNSAFE_PATH");
+        Refused(() => _store.List(_project, folder, 0, 1, default), ErrorCode.UnsafePath);
+        Refused(() => Search("outside", folder, 0, 1, default), ErrorCode.UnsafePath);
     }
 
     /// <summary>
@@ -384,9 +385,37 @@ public sealed class MemoryFileStoreTests
 
         Assert.IsEmpty(_store.List(_project, "nested", 0, 50, default).Paths);
         File.WriteAllText(Path.Combine(_parent, ".extra"), "");
-        Refused(() => _store.List(_project, "nested", 0, 50, default), "SCAN_LIMIT");
-        Refused(() => Search("needle", "nested", 0, 50, default), "SCAN_LIMIT");
+        var details = new ErrorDetails(ErrorReason.DirectoryEntries, MemoryFileStore.MaximumEntries, ErrorUnit.Entries);
+        Refused(() => _store.List(_project, "nested", 0, 50, default), ErrorCode.ScanLimit, details);
+        Refused(() => Search("needle", "nested", 0, 50, default), ErrorCode.ScanLimit, details);
         Assert.IsEmpty(_store.List(_project, "nested/" + empty.Name, 0, 50, default).Paths);
+    }
+
+    /// <summary>
+    /// Verifies that elapsed directory scan time is reported distinctly and that cancellation remains cancellation.
+    /// </summary>
+    [TestMethod]
+    public void NavigationScanTimeBudget()
+    {
+        File.WriteAllText(Path.Combine(_parent, "one.md"), "needle");
+        _observe = point =>
+        {
+            if (point == LifecycleCheckpoint.ScanEntry)
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(10100));
+            }
+        };
+        Refused(() => _store.List(_project, "nested", 0, 1, default), ErrorCode.ScanLimit, new(ErrorReason.DirectoryScanTime, 10000, ErrorUnit.Milliseconds));
+
+        using var cancelled = new CancellationTokenSource();
+        _observe = point =>
+        {
+            if (point == LifecycleCheckpoint.ScanEntry)
+            {
+                cancelled.Cancel();
+            }
+        };
+        Assert.ThrowsExactly<OperationCanceledException>(() => _store.List(_project, "nested", 0, 1, cancelled.Token));
     }
 
     /// <summary>
@@ -430,7 +459,7 @@ public sealed class MemoryFileStoreTests
         var exact = Search("needle", "", 0, 1, default);
         Assert.IsEmpty(exact.Matches);
         File.WriteAllText(Path.Combine(_parent, "extra.md"), "a");
-        Refused(() => Search("needle", "", 0, 1, default), "SCAN_LIMIT");
+        Refused(() => Search("needle", "", 0, 1, default), ErrorCode.ScanLimit, new(ErrorReason.CandidateBytes, 16L * MemoryFileStore.MaximumBytes, ErrorUnit.Bytes));
     }
 
     /// <summary>
@@ -443,15 +472,222 @@ public sealed class MemoryFileStoreTests
         var limit = new string('ä', MemoryFileStore.MaximumBytes / 2);
         var created = _store.Write(_project, PathInProject, limit, null, default);
         Assert.AreEqual(MemoryFileStore.MaximumBytes, new FileInfo(file).Length);
-        Refused(() => _store.Write(_project, PathInProject, limit + "a", created.ContentHash, default), "CONTENT_TOO_LARGE");
+        var full = _store.Read(_project, PathInProject, 1, int.MaxValue);
+        Assert.AreEqual(limit, full.Content);
+        Assert.AreEqual(MemoryFileStore.MaximumBytes, full.TotalBytes);
+        Assert.AreEqual(MemoryFileStore.MaximumBytes, full.ReturnedBytes);
+        Assert.IsTrue(full.IsComplete);
+        Assert.IsNull(full.NextByteOffset);
+        Refused(() => _store.Write(_project, PathInProject, limit + "a", created.ContentHash, default), ErrorCode.ContentTooLarge);
         File.AppendAllText(file, "a");
-        Refused(() => _store.Read(_project, PathInProject, 1, 1), "CONTENT_TOO_LARGE");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1), ErrorCode.ContentTooLarge);
+        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), ErrorCode.ContentTooLarge);
+        File.WriteAllBytes(file, [(byte)'a', (byte)'b', (byte)'c', (byte)'\n', 0xff]);
+        Refused(() => _store.Read(_project, PathInProject, 1, 1, maxBytes: 4), ErrorCode.InvalidEncoding);
         File.WriteAllBytes(file, [0xff]);
-        Refused(() => _store.Read(_project, PathInProject, 1, 1), "INVALID_ENCODING");
+        Refused(() => _store.Read(_project, PathInProject, 1, 1), ErrorCode.InvalidEncoding);
         _store.Delete(_project, PathInProject, Convert.ToHexStringLower(SHA256.HashData(new byte[] { 0xff })), default);
         Assert.IsFalse(File.Exists(file));
         Assert.IsFalse(MemoryFileStore.ValidPath(new string('ä', 127) + ".md"));
         Assert.IsFalse(MemoryFileStore.ValidPath(string.Concat(Enumerable.Repeat("a/", 16)) + "b.md"));
+    }
+
+    /// <summary>
+    /// Verifies that byte pages cover the original UTF-8 bytes exactly, including BOM, delimiters and legacy NUL content.
+    /// </summary>
+    /// <param name="budget">The requested maximum UTF-8 content bytes per page.</param>
+    [TestMethod]
+    [DataRow(4)]
+    [DataRow(5)]
+    [DataRow(7)]
+    [DataRow(32)]
+    public void BytePagesReassembleOriginalBytes(int budget)
+    {
+        const string content = "\ufeffA\r\nä🌍\n漢字\rLast\0";
+        var raw = Encoding.UTF8.GetBytes(content);
+        File.WriteAllBytes(Path.Combine(_parent, "file.md"), raw);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(raw));
+        var assembled = new StringBuilder();
+        var offset = 0;
+        while (offset < raw.Length)
+        {
+            var page = _store.Read(_project, PathInProject, 1, int.MaxValue, offset, budget);
+            Assert.AreEqual(_project, page.ProjectId);
+            Assert.AreEqual(PathInProject, page.Path);
+            Assert.AreEqual(hash, page.ContentHash);
+            Assert.AreEqual(raw.Length, page.TotalBytes);
+            Assert.AreEqual(offset, page.ByteOffset);
+            Assert.IsTrue(page.ReturnedBytes > 0 && page.ReturnedBytes <= budget);
+            var bytes = Encoding.UTF8.GetBytes(page.Content);
+            Assert.HasCount(page.ReturnedBytes, bytes);
+            CollectionAssert.AreEqual(raw.AsSpan(offset, page.ReturnedBytes).ToArray(), bytes);
+            assembled.Append(page.Content);
+            var end = offset + page.ReturnedBytes;
+            Assert.AreEqual(offset == 0 && end == raw.Length, page.IsComplete);
+            Assert.AreEqual<int?>(end < raw.Length ? end : null, page.NextByteOffset);
+            offset = end;
+        }
+
+        CollectionAssert.AreEqual(raw, Encoding.UTF8.GetBytes(assembled.ToString()));
+        Assert.AreEqual(hash, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(assembled.ToString()))));
+    }
+
+    /// <summary>
+    /// Verifies that explicit byte pagination handles a long single line without imposing a default response limit.
+    /// </summary>
+    [TestMethod]
+    public void LongSingleLineCanBeReadFullyOrInPages()
+    {
+        var content = new string('a', 32766) + "🌍" + new string('ä', 32768);
+        var raw = Encoding.UTF8.GetBytes(content);
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var full = _store.Read(_project, PathInProject, 1, int.MaxValue);
+        Assert.AreEqual(content, full.Content);
+        Assert.AreEqual(created.ContentHash, full.ContentHash);
+        Assert.AreEqual(raw.Length, full.TotalBytes);
+        Assert.AreEqual(raw.Length, full.ReturnedBytes);
+        Assert.AreEqual(0, full.ByteOffset);
+        Assert.IsTrue(full.IsComplete);
+        Assert.IsNull(full.NextByteOffset);
+
+        var first = _store.Read(_project, PathInProject, 1, int.MaxValue, maxBytes: 32768);
+        Assert.AreEqual(32766, first.ReturnedBytes);
+        Assert.AreEqual<int?>(32766, first.NextByteOffset);
+        Assert.IsFalse(first.IsComplete);
+        var rest = _store.Read(_project, PathInProject, 1, int.MaxValue, first.NextByteOffset);
+        Assert.AreEqual(raw.Length - first.ReturnedBytes, rest.ReturnedBytes);
+        Assert.AreEqual(first.ReturnedBytes, rest.ByteOffset);
+        Assert.IsFalse(rest.IsComplete);
+        Assert.IsNull(rest.NextByteOffset);
+        Assert.AreEqual(first.ContentHash, rest.ContentHash);
+        Assert.AreEqual(content, first.Content + rest.Content);
+    }
+
+    /// <summary>
+    /// Verifies that byte continuations stay inside the selected LF-delimited line range and reject invalid offsets.
+    /// </summary>
+    [TestMethod]
+    public void BytePagesRespectLineRanges()
+    {
+        const string prefix = "\ufeffhead\r\n";
+        const string selected = "ä🌍\n";
+        const string content = prefix + selected + "last\r";
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var start = Encoding.UTF8.GetByteCount(prefix);
+        var end = start + Encoding.UTF8.GetByteCount(selected);
+        var first = _store.Read(_project, PathInProject, 2, 1, maxBytes: 4);
+        Assert.AreEqual(start, first.ByteOffset);
+        Assert.AreEqual("ä", first.Content);
+        Assert.AreEqual(2, first.ReturnedBytes);
+        Assert.AreEqual<int?>(start + 2, first.NextByteOffset);
+        Assert.IsFalse(first.IsComplete);
+        var second = _store.Read(_project, PathInProject, 2, 1, first.NextByteOffset, 4);
+        Assert.AreEqual("🌍", second.Content);
+        Assert.AreEqual(4, second.ReturnedBytes);
+        Assert.AreEqual<int?>(end - 1, second.NextByteOffset);
+        var last = _store.Read(_project, PathInProject, 2, 1, second.NextByteOffset, 4);
+        Assert.AreEqual("\n", last.Content);
+        Assert.AreEqual(end - 1, last.ByteOffset);
+        Assert.AreEqual(1, last.ReturnedBytes);
+        Assert.IsNull(last.NextByteOffset);
+        Assert.IsFalse(last.IsComplete);
+        Assert.AreEqual(selected, first.Content + second.Content + last.Content);
+        foreach (var page in new[] { first, second, last })
+        {
+            Assert.AreEqual(created.ContentHash, page.ContentHash);
+            Assert.AreEqual(Encoding.UTF8.GetByteCount(content), page.TotalBytes);
+            Assert.IsFalse(page.IsComplete);
+        }
+
+        var exhausted = _store.Read(_project, PathInProject, 2, 1, end, 4);
+        Assert.AreEqual(end, exhausted.ByteOffset);
+        Assert.AreEqual(0, exhausted.ReturnedBytes);
+        Assert.AreEqual("", exhausted.Content);
+        Assert.IsFalse(exhausted.IsComplete);
+        Assert.IsNull(exhausted.NextByteOffset);
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, start - 1, 4), ErrorCode.InvalidArgument);
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, start + 1, 4), ErrorCode.InvalidArgument);
+        Refused(() => _store.Read(_project, PathInProject, 2, 1, end + 1, 4), ErrorCode.InvalidArgument);
+    }
+
+    /// <summary>
+    /// Verifies that empty files and reads at or beyond the last line report their exact byte coverage.
+    /// </summary>
+    /// <param name="content">The file text, with or without a final LF delimiter.</param>
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("end")]
+    [DataRow("end\n")]
+    [DataRow("\r\n\n")]
+    public void ReadExtentAtEndOfFile(string content)
+    {
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var size = Encoding.UTF8.GetByteCount(content);
+        var full = _store.Read(_project, PathInProject, 1, int.MaxValue, maxBytes: 4);
+        Assert.AreEqual(content, full.Content);
+        Assert.AreEqual(size, full.TotalBytes);
+        Assert.AreEqual(size, full.ReturnedBytes);
+        Assert.AreEqual(0, full.ByteOffset);
+        Assert.IsTrue(full.IsComplete);
+        Assert.IsNull(full.NextByteOffset);
+        foreach (var empty in new[] { _store.Read(_project, PathInProject, int.MaxValue, 1), _store.Read(_project, PathInProject, 1, int.MaxValue, size, 4) })
+        {
+            Assert.AreEqual(size, empty.TotalBytes);
+            Assert.AreEqual(size, empty.ByteOffset);
+            Assert.AreEqual(created.ContentHash, empty.ContentHash);
+            Assert.AreEqual(0, empty.ReturnedBytes);
+            Assert.AreEqual("", empty.Content);
+            Assert.AreEqual(size == 0, empty.IsComplete);
+            Assert.IsNull(empty.NextByteOffset);
+        }
+
+        Refused(() => _store.Read(_project, PathInProject, 1, int.MaxValue, size + 1, 4), ErrorCode.InvalidArgument);
+    }
+
+    /// <summary>
+    /// Verifies that NUL-containing writes are refused before creating directories or changing existing bytes.
+    /// </summary>
+    [TestMethod]
+    public void RejectsNulContentWithoutStorageChanges()
+    {
+        Refused(() => _store.Write(_project, "new/nested/file.md", "before\0after", null, default), ErrorCode.InvalidContent);
+        Assert.IsFalse(Directory.Exists(Path.Combine(Path.GetDirectoryName(_parent)!, "new")));
+
+        const string content = "Grüße 🌍\r\n";
+        var created = _store.Write(_project, PathInProject, content, null, default);
+        var file = Path.Combine(_parent, "file.md");
+        var bytes = File.ReadAllBytes(file);
+        Refused(() => _store.Write(_project, PathInProject, "\0", created.ContentHash, default), ErrorCode.InvalidContent);
+        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(file));
+        CollectionAssert.AreEqual(new[] { file }, Directory.GetFiles(_parent));
+        var read = _store.Read(_project, PathInProject, 1, int.MaxValue);
+        Assert.AreEqual(content, read.Content);
+        Assert.AreEqual(created.ContentHash, read.ContentHash);
+    }
+
+    /// <summary>
+    /// Verifies that existing NUL-containing notes remain readable, repairable and removable despite search exclusion.
+    /// </summary>
+    [TestMethod]
+    public void LegacyNulContentCanBeRepairedOrDeleted()
+    {
+        var file = Path.Combine(_parent, "file.md");
+        var bytes = Encoding.UTF8.GetBytes("before\0after");
+        File.WriteAllBytes(file, bytes);
+        long consumed = 0;
+        Assert.IsFalse(_store.EligibleForSearch(file, ref consumed));
+        var original = _store.Read(_project, PathInProject, 1, 1);
+        Assert.AreEqual("before\0after", original.Content);
+        Assert.AreEqual(Convert.ToHexStringLower(SHA256.HashData(bytes)), original.ContentHash);
+        var repaired = _store.Write(_project, PathInProject, "before after", original.ContentHash, default);
+        Assert.IsTrue(_store.EligibleForSearch(file, ref consumed));
+        Assert.AreEqual("before after", _store.Read(_project, PathInProject, 1, 1).Content);
+        _store.Delete(_project, PathInProject, repaired.ContentHash, default);
+        Assert.IsFalse(File.Exists(file));
+
+        File.WriteAllBytes(file, bytes);
+        _store.Delete(_project, PathInProject, original.ContentHash, default);
+        Assert.IsFalse(File.Exists(file));
     }
 
     /// <summary>
@@ -465,13 +701,13 @@ public sealed class MemoryFileStoreTests
         {
             Assert.AreEqual(!OperatingSystem.IsWindows(), MemoryFileStore.ValidPath(path), path);
             if (OperatingSystem.IsWindows())
-                Refused(() => _store.Write(_project, path, "text", null, default), "INVALID_PATH");
+                Refused(() => _store.Write(_project, path, "text", null, default), ErrorCode.InvalidPath);
         }
 
         foreach (var folder in new[] { "CON", "notes/COM2", "AUX.notes" })
         {
             Refused(() => _store.List(_project, folder, 0, 1, default),
-                OperatingSystem.IsWindows() ? "INVALID_PATH" : "MEMORY_NOT_FOUND");
+                OperatingSystem.IsWindows() ? ErrorCode.InvalidPath : ErrorCode.MemoryNotFound);
         }
 
         // Superscript device suffixes are already excluded by the general letter/digit rule.
@@ -512,10 +748,11 @@ public sealed class MemoryFileStoreTests
         return RipgrepSearchService.SearchAsync(_store, _project, new(query, folder, null, new(), new(), new(Offset: offset, Limit: limit)), token).GetAwaiter().GetResult();
     }
 
-    private static void Refused(Action operation, string code)
+    private static void Refused(Action operation, ErrorCode code, ErrorDetails? details = null)
     {
         var exception = Assert.ThrowsExactly<MemoryFileException>(operation);
         Assert.AreEqual(code, exception.Code);
+        Assert.AreEqual(details, exception.Details);
     }
 
     #endregion

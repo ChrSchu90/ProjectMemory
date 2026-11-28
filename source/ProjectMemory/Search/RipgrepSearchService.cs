@@ -22,6 +22,8 @@ internal sealed class RipgrepSearchService : IDisposable
 
     internal static readonly Version MinimumRipgrepVersion = new(15, 2, 0);
 
+    private const int MaxIgnoreFileBytes = 65536;
+
     #endregion
 
     #region Private Fields
@@ -42,7 +44,7 @@ internal sealed class RipgrepSearchService : IDisposable
     /// <param name="manager">Revalidates project authorization under reader admission.</param>
     /// <param name="store">Managed storage boundary.</param>
     public RipgrepSearchService(MemoryManager manager, MemoryFileStore store)
-        : this(manager, store, DefaultExecutable(), TimeSpan.FromSeconds(10)) { }
+        : this(manager, store, DefaultExecutable(), TimeSpan.FromSeconds(20)) { }
 
     /// <summary>
     /// Creates an adapter with a trusted executable and deadline.
@@ -84,7 +86,7 @@ internal sealed class RipgrepSearchService : IDisposable
             await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
             try
             {
-                return await _manager.RunOperationAsync(context, ProjectAccess.Read,
+                return await _manager.RunOperationAsync(context,
                     id => SearchAsync(_store, id, request, deadline.Token, _executable), deadline.Token).ConfigureAwait(false);
             }
             finally
@@ -94,7 +96,7 @@ internal sealed class RipgrepSearchService : IDisposable
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new MemoryFileException("SEARCH_TIMEOUT");
+            throw new MemoryFileException(ErrorCode.SearchTimeout, new(ErrorReason.Deadline, (long)_timeout.TotalMilliseconds, ErrorUnit.Milliseconds));
         }
     }
 
@@ -136,22 +138,22 @@ internal sealed class RipgrepSearchService : IDisposable
             var versionExit = await new RipgrepProcess(_executable).RunAsync(directory, ["--no-config", "--version"], 10,
                 line => supported |= SupportsVersion(StrictUtf8.GetString(line.Span)), deadline.Token).ConfigureAwait(false);
             if (versionExit != 0 || !supported)
-                throw new MemoryFileException("SEARCH_UNAVAILABLE");
+                throw new MemoryFileException(ErrorCode.SearchUnavailable);
 
             var verified = false;
             var pcreExit = await new RipgrepProcess(_executable).RunAsync(directory, ["--no-config", "--pcre2-version"], 10,
                 line => verified |= StrictUtf8.GetString(line.Span).StartsWith("PCRE2 ", StringComparison.Ordinal), deadline.Token).ConfigureAwait(false);
             if (pcreExit != 0 || !verified)
-                throw new MemoryFileException("SEARCH_UNAVAILABLE");
+                throw new MemoryFileException(ErrorCode.SearchUnavailable);
         }
-        catch (MemoryFileException error) when (error.Code != "SEARCH_UNAVAILABLE")
+        catch (MemoryFileException error) when (error.Code != ErrorCode.SearchUnavailable)
         {
             // Startup capability failures should all produce the same actionable diagnostic.
-            throw new MemoryFileException("SEARCH_UNAVAILABLE");
+            throw new MemoryFileException(ErrorCode.SearchUnavailable);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new MemoryFileException("SEARCH_UNAVAILABLE");
+            throw new MemoryFileException(ErrorCode.SearchUnavailable);
         }
     }
 
@@ -192,11 +194,11 @@ internal sealed class RipgrepSearchService : IDisposable
             {
                 var info = new FileInfo(Path.Combine(directory, name));
                 if (info.LinkTarget is not null)
-                    throw new MemoryFileException("UNSAFE_PATH");
+                    throw new MemoryFileException(ErrorCode.UnsafePath);
                 if (info.Exists)
                 {
-                    if (info.Length > 65536)
-                        throw new MemoryFileException("SCAN_LIMIT");
+                    if (info.Length > MaxIgnoreFileBytes)
+                        throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.IgnoreFileBytes, MaxIgnoreFileBytes, ErrorUnit.Bytes));
                     ignores.Add("--ignore-file");
                     ignores.Add(name);
                 }
@@ -219,7 +221,7 @@ internal sealed class RipgrepSearchService : IDisposable
             }
         }
 
-        var result = new RipgrepResults(request);
+        var result = new RipgrepResults(id, request);
         var flags = MatchArguments(request);
         flags.AddRange(flagsForEmpty);
         flags.Add("--");
@@ -266,19 +268,19 @@ internal sealed class RipgrepSearchService : IDisposable
     {
         var m = request.Match;
         var args = new List<string> { "--json", "--no-config", "--no-ignore", "--no-follow", "--threads=1", "--max-filesize=1M",
-            "--regex-size-limit=4M", "--dfa-size-limit=4M", "--encoding=utf-8", "--crlf", "--engine", m.Engine,
-            m.Case switch { "ignore" => "-i", "smart" => "-S", _ => "-s" } };
-        if (m.Syntax == "literal")
+            "--regex-size-limit=4M", "--dfa-size-limit=4M", "--encoding=utf-8", "--crlf", "--engine", m.Engine == SearchEngine.Pcre2 ? "pcre2" : "default",
+            m.Case switch { SearchCase.Ignore => "-i", SearchCase.Smart => "-S", _ => "-s" } };
+        if (m.Syntax == SearchSyntax.Literal)
         {
             args.Add("-F");
         }
 
-        if (m.Boundary == "word")
+        if (m.Boundary == SearchBoundary.Word)
         {
             args.Add("-w");
         }
 
-        if (m.Boundary == "line")
+        if (m.Boundary == SearchBoundary.Line)
         {
             args.Add("-x");
         }

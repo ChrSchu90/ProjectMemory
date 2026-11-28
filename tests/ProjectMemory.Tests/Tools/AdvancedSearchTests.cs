@@ -1,6 +1,7 @@
 namespace ProjectMemory.Tests.Tools;
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -14,6 +15,7 @@ using ProjectMemory.MemoryFiles;
 using ProjectMemory.Project;
 using ProjectMemory.Search;
 using ProjectMemory.Tests.Hosting;
+using ProjectMemory.Tools;
 
 /// <summary>Exercises the real ripgrep adapter and its process failure boundary on disposable fixtures.</summary>
 [TestClass]
@@ -46,23 +48,27 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     {
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
-        await Register(client);
-        await Note(client, "a.md", "\ufeffheading\r\nCAT cat\r\ncat\r\ncatfish\r\nend\r\nC++ [x].*\r\nété été\r\n-é\r\n");
-        await Note(client, "z.md", "other\n");
+        var id = await Register(client);
+        await Note(client, id, "a.md", "\ufeffheading\r\nCAT cat\r\ncat\r\ncatfish\r\nend\r\nC++ [x].*\r\nété été\r\n-é\r\n");
+        await Note(client, id, "z.md", "other\n");
         async Task<JsonElement> Find(string query, object match, object output) =>
             (await CallToolAsync(client, "search_memories", new { context_id = Context, query, match, output })).GetProperty("data");
 
         var andContext = await Find("cat", new { boundary = "word", alternatives = new[] { "other" } }, new { before = 1, after = 1 });
+        Assert.AreEqual("lines", andContext.GetProperty("view").GetString());
         var rows = andContext.GetProperty("matches").EnumerateArray().ToArray();
         Assert.HasCount(3, rows);
         Assert.AreEqual(2, rows[0].GetProperty("line").GetInt32());
         Assert.AreEqual(2, rows[0].GetProperty("submatches").GetArrayLength());
         Assert.AreEqual(4, rows[0].GetProperty("submatches")[1].GetProperty("start_byte").GetInt32());
         CollectionAssert.AreEqual(new[] { 1, 2, 3, 4 }, andContext.GetProperty("context").EnumerateArray().Select(c => c.GetProperty("line").GetInt32()).ToArray());
-        var counts = (await Find("cat", new { boundary = "word" }, new { view = "counts" })).GetProperty("counts")[0];
+        var countResult = await Find("cat", new { boundary = "word" }, new { view = "counts" });
+        Assert.AreEqual("counts", countResult.GetProperty("view").GetString());
+        var counts = countResult.GetProperty("counts")[0];
         Assert.AreEqual(2, counts.GetProperty("records").GetInt32());
         Assert.AreEqual(3, counts.GetProperty("occurrences").GetInt32());
         var capped = await Find("cat", new { alternatives = new[] { "other" } }, new { view = "files", limit = 1, max_hits_per_file = 1 });
+        Assert.AreEqual("files", capped.GetProperty("view").GetString());
         Assert.IsTrue(capped.GetProperty("limited_by_request").GetBoolean());
         Assert.IsTrue(capped.GetProperty("has_more").GetBoolean());
         Assert.AreEqual("a.md", capped.GetProperty("files")[0].GetString());
@@ -101,14 +107,15 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     {
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
-        await Register(client);
-        await Note(client, "one.md", "needle\n");
+        var id = await Register(client);
+        await Note(client, id, "one.md", "needle\n");
 
         var nullable = await CallToolAsync(client, "search_memories", new
         {
             context_id = Context, query = "needle", file = (string?)null,
             match = (object?)null, files = (object?)null, output = (object?)null
         });
+        Assert.AreEqual("lines", nullable.GetProperty("data").GetProperty("view").GetString());
         Assert.AreEqual(1, nullable.GetProperty("data").GetProperty("matches").GetArrayLength());
         var nestedNull = await CallToolAsync(client, "search_memories", new { context_id = Context, query = "needle", match = new { alternatives = (string[]?)null } });
         Assert.AreEqual(1, nestedNull.GetProperty("data").GetProperty("matches").GetArrayLength());
@@ -212,6 +219,34 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
     }
 
     /// <summary>
+    /// Verifies that search enum arguments require exact supported wire names and malformed values retain the structured error contract.
+    /// </summary>
+    /// <returns>A task that completes after checking every enum argument against invalid JSON values.</returns>
+    [TestMethod]
+    public async Task SearchEnumArgumentsRequireExactWireNames()
+    {
+        await using var host = await Fixture.StartAsync();
+        using var client = host.CreateClient();
+        var id = await Register(client);
+        await Note(client, id, "one.md", "needle\n");
+        var fields = new[] { (Group: "match", Name: "syntax", Valid: "literal"),
+            (Group: "match", Name: "engine", Valid: "default"), (Group: "match", Name: "case", Valid: "ignore"),
+            (Group: "match", Name: "boundary", Valid: "any"), (Group: "output", Name: "view", Valid: "lines") };
+        foreach (var field in fields)
+        {
+            var arguments = new Dictionary<string, object?> { ["context_id"] = Context, ["query"] = "needle" };
+            arguments[field.Group] = new Dictionary<string, object?> { [field.Name] = field.Valid };
+            await CallToolAsync(client, "search_memories", arguments);
+            foreach (var value in new object?[] { "unknown", field.Valid.ToUpperInvariant(), " " + field.Valid,
+                field.Valid + " ", field.Valid + ", " + field.Valid, "0", 0, -1, 1.5, null, false, new[] { field.Valid }, new { } })
+            {
+                arguments[field.Group] = new Dictionary<string, object?> { [field.Name] = value };
+                await CallToolAsync(client, "search_memories", arguments, error: "INVALID_ARGUMENT");
+            }
+        }
+    }
+
+    /// <summary>
     /// Verifies that all installations launch ripgrep from PATH and reject unsupported versions.
     /// </summary>
     [TestMethod]
@@ -236,7 +271,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         using var search = new RipgrepSearchService(host.Services.GetRequiredService<MemoryManager>(),
             host.Services.GetRequiredService<MemoryFileStore>(), "dotnet", TimeSpan.FromSeconds(10));
         var failure = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => search.VerifyBinaryAsync(default));
-        Assert.AreEqual("SEARCH_UNAVAILABLE", failure.Code);
+        Assert.AreEqual(ErrorCode.SearchUnavailable, failure.Code);
     }
 
     /// <summary>Verifies bounded process and protocol failures, including invalid binary path and excess pipe data.</summary>
@@ -247,31 +282,32 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         var root = Fixture.CreateRoot();
         try
         {
-            async Task Fails(string executable, string[] args, string code)
+            async Task Fails(string executable, string[] args, ErrorCode code, ErrorDetails? details = null)
             {
                 var error = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => new RipgrepProcess(executable)
                     .RunAsync(root, args, 10, _ => { }, default));
                 Assert.AreEqual(code, error.Code);
+                Assert.AreEqual(details, error.Details);
             }
 
-            await Fails(Path.Combine(root, "missing"), [], "SEARCH_UNAVAILABLE");
+            await Fails(Path.Combine(root, "missing"), [], ErrorCode.SearchUnavailable);
             if (OperatingSystem.IsLinux())
             {
-                await Fails("/bin/sh", ["-c", "exit 2"], "SEARCH_FAILED");
-                await Fails("/bin/sh", ["-c", "head -c 300000 /dev/zero"], "SCAN_LIMIT");
-                await Fails("/bin/sh", ["-c", "head -c 50000 /dev/zero >&2"], "SCAN_LIMIT");
-                await Fails("/bin/sh", ["-c", "yes x | head -n 21000"], "SCAN_LIMIT");
-                await Fails("/bin/sh", ["-c", "awk 'BEGIN { for (i=0;i<5000;i++) printf \"%01024d\\n\", i }'"], "SCAN_LIMIT");
-                await Fails("/bin/sh", ["-c", "printf unfinished"], "SEARCH_PROTOCOL");
+                await Fails("/bin/sh", ["-c", "exit 2"], ErrorCode.SearchFailed);
+                await Fails("/bin/sh", ["-c", "head -c 300000 /dev/zero"], ErrorCode.ScanLimit, new(ErrorReason.RecordBytes, 256 * 1024, ErrorUnit.Bytes));
+                await Fails("/bin/sh", ["-c", "head -c 50000 /dev/zero >&2"], ErrorCode.ScanLimit, new(ErrorReason.StderrBytes, 32 * 1024, ErrorUnit.Bytes));
+                await Fails("/bin/sh", ["-c", "yes x | head -n 21000"], ErrorCode.ScanLimit, new(ErrorReason.Records, 20000, ErrorUnit.Records));
+                await Fails("/bin/sh", ["-c", "awk 'BEGIN { for (i=0;i<5000;i++) printf \"%01024d\\n\", i }'"], ErrorCode.ScanLimit, new(ErrorReason.StdoutBytes, 4 * 1024 * 1024, ErrorUnit.Bytes));
+                await Fails("/bin/sh", ["-c", "printf unfinished"], ErrorCode.SearchProtocol);
             }
 
-            var results = new RipgrepResults(new("a", "", null, new(), new(), new()));
+            var results = new RipgrepResults(Guid.NewGuid(), new("a", "", null, new(), new(), new()));
             foreach (var bad in new[] { "invalid", """{"type":"other","data":{}}""", """{"type":"begin","data":{"path":{"text":"../other.md"}}}""",
                 """{"type":"begin","data":{"path":{"bytes":"/w=="}}}""" })
             {
                 var batch = results.BeginBatch(["a.md"]);
                 var error = Assert.ThrowsExactly<MemoryFileException>(() => batch.Accept(Encoding.UTF8.GetBytes(bad)));
-                Assert.AreEqual("SEARCH_PROTOCOL", error.Code);
+                Assert.AreEqual(ErrorCode.SearchProtocol, error.Code);
             }
 
             var valid = results.BeginBatch(["a.md"]);
@@ -288,7 +324,132 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         }
     }
 
-    /// <summary>Verifies four concurrent child slots, queued cancellation, independent project writes and deadline cleanup.</summary>
+    /// <summary>
+    /// Verifies that exceeding the context collection budget reports its specific reason and applied limit.
+    /// </summary>
+    [TestMethod]
+    public void ContextBudgetDetails()
+    {
+        var results = new RipgrepResults(Guid.NewGuid(), new(@"a\n+", "", null, new(Syntax: SearchSyntax.Regex, Multiline: true), new(), new(Before: 1)));
+        var batch = results.BeginBatch(["a.md"]);
+        batch.Accept("""{"type":"begin","data":{"path":{"text":"a.md"}}}"""u8.ToArray());
+        var text = "a" + new string('\n', 20001);
+        var record = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "match",
+            data = new
+            {
+                path = new { text = "a.md" }, line_number = 1, absolute_offset = 0,
+                lines = new { text }, submatches = new[] { new { match = new { text }, start = 0, end = text.Length } }
+            }
+        });
+        var error = Assert.ThrowsExactly<MemoryFileException>(() => batch.Accept(record));
+        Assert.AreEqual(ErrorCode.ScanLimit, error.Code);
+        Assert.AreEqual(new ErrorDetails(ErrorReason.ContextLines, 20000, ErrorUnit.Lines), error.Details);
+    }
+
+    /// <summary>
+    /// Verifies that overlapping records consume only distinct path and line pairs, exactly 20,000 lines are accepted, and a new line in another file exceeds the shared budget.
+    /// </summary>
+    [TestMethod]
+    public void ContextBudgetCountsDistinctFileLines()
+    {
+        static byte[] MatchRecord(string path, int line, string text) => JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "match",
+            data = new
+            {
+                path = new { text = path }, line_number = line, absolute_offset = 0,
+                lines = new { text }, submatches = new[] { new { match = new { text }, start = 0, end = text.Length } }
+            }
+        });
+
+        var results = new RipgrepResults(Guid.NewGuid(), new(@"(?s).+", "", null, new(Syntax: SearchSyntax.Regex, Multiline: true), new(), new(Before: 1)));
+        var first = results.BeginBatch(["a.md"]);
+        first.Accept("""{"type":"begin","data":{"path":{"text":"a.md"}}}"""u8.ToArray());
+        // The first record covers lines 1 through 19,999. The second adds only line 20,000.
+        first.Accept(MatchRecord("a.md", 1, "a" + new string('\n', 19998) + "a\n"));
+        first.Accept(MatchRecord("a.md", 19999, "a\na\n"));
+        // An overlapping record at capacity must not consume more context entries.
+        first.Accept(MatchRecord("a.md", 19998, "\na\na\n"));
+        first.Accept("""{"type":"end","data":{"path":{"text":"a.md"},"binary_offset":null,"stats":{"matches":3}}}"""u8.ToArray());
+        first.Accept("""{"type":"summary","data":{"stats":{"searches":1,"matches":3}}}"""u8.ToArray());
+        first.Complete(0);
+        var page = results.Page(default);
+        Assert.HasCount(3, page.Matches);
+        Assert.AreEqual(20000, page.Matches[^1].EndLine);
+        CollectionAssert.AreEqual(new[] { 19997, 19998 }, page.Context.Select(c => c.Line).ToArray());
+
+        var second = results.BeginBatch(["b.md"]);
+        second.Accept("""{"type":"begin","data":{"path":{"text":"b.md"}}}"""u8.ToArray());
+        var error = Assert.ThrowsExactly<MemoryFileException>(() => second.Accept(MatchRecord("b.md", 1, "a\n")));
+        Assert.AreEqual(ErrorCode.ScanLimit, error.Code);
+        Assert.AreEqual(new ErrorDetails(ErrorReason.ContextLines, 20000, ErrorUnit.Lines), error.Details);
+    }
+
+    /// <summary>
+    /// Verifies that search limit details survive MCP serialization without returning partial results, while normal failures carry null details.
+    /// </summary>
+    /// <returns>A task that completes after checking the structured and equivalent text results and successful recovery.</returns>
+    [TestMethod]
+    public async Task SearchBudgetDetailsAndRecovery()
+    {
+        await using var host = await Fixture.StartAsync();
+        using var client = host.CreateClient();
+        var id = await Register(client);
+        // Small match records keep this fixture below the pipe and record limits while exceeding the submatch budget.
+        var text = string.Concat(Enumerable.Repeat(new string('x', 1024) + "\n", 17));
+        await Note(client, id, "many.md", text);
+        var failed = await CallToolAsync(client, "search_memories", new
+        {
+            context_id = Context, query = "x", file = "many.md", output = new { limit = 1, max_hits_per_file = 1 }
+        }, error: "SCAN_LIMIT");
+        AssertDetails(failed, "submatches", 16384, "submatches");
+        var recovered = await CallToolAsync(client, "search_memories", new { context_id = Context, query = new string('x', 256), file = "many.md", output = new { view = "counts" } });
+        Assert.AreEqual(68, recovered.GetProperty("data").GetProperty("counts")[0].GetProperty("occurrences").GetInt32());
+        var invalid = await CallToolAsync(client, "search_memories", new { context_id = Context, query = "" }, error: "INVALID_ARGUMENT");
+        Assert.AreEqual(JsonValueKind.Null, invalid.GetProperty("error").GetProperty("details").ValueKind);
+    }
+
+    /// <summary>
+    /// Verifies that oversized ignore rules return a precise limit diagnostic without disclosing their contents or host path.
+    /// </summary>
+    /// <returns>A task that completes after verifying the refusal through MCP.</returns>
+    [TestMethod]
+    public async Task IgnoreFileBudgetDetails()
+    {
+        var root = Fixture.CreateRoot();
+        try
+        {
+            string project;
+            await using (var first = await Fixture.StartAsync(root: root, ownsRoot: false))
+            {
+                using var client = first.CreateClient();
+                project = await Register(client);
+                await Note(client, project, "one.md", "needle");
+            }
+
+            const string marker = "private-ignore-marker";
+            await File.WriteAllTextAsync(Path.Combine(root, "projects", project, ".ignore"), marker + new string('x', 65536));
+            await using var host = await Fixture.StartAsync(root: root, ownsRoot: false);
+            using var api = host.CreateClient();
+            var failed = await CallToolAsync(api, "search_memories", new
+            {
+                context_id = Context, query = "needle", files = new { respect_ignore_files = true }
+            }, error: "SCAN_LIMIT");
+            AssertDetails(failed, "ignore_file_bytes", 65536, "bytes");
+            Assert.AreEqual("Scan limit reached. Narrow the selection or adjust the search options.", failed.GetProperty("error").GetProperty("message").GetString());
+            Assert.IsFalse(failed.GetRawText().Contains(marker, StringComparison.Ordinal));
+            Assert.IsFalse(failed.GetRawText().Contains(JsonSerializer.Serialize(root)[1..^1], StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies four concurrent child slots, queued cancellation, independent project writes and deadline cleanup.</summary>
     /// <returns>The asynchronous fixture verification.</returns>
     [TestMethod]
     public async Task ChildAdmissionAndReaping()
@@ -308,7 +469,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             await using var host = await Fixture.StartAsync();
             using var client = host.CreateClient();
             var id = await Register(client);
-            await Note(client, "one.md", "needle");
+            await Note(client, id, "one.md", "needle");
             var projects = host.Services.GetRequiredService<ProjectManager>();
             var other = (await projects.CreateProjectAsync("Other")).Data!.Project.ProjectId.ToString();
             await projects.BindAsync("local:other", other);
@@ -346,7 +507,8 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
 
             using var shortSearch = new RipgrepSearchService(manager, files, executable, TimeSpan.FromMilliseconds(800));
             var timed = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => shortSearch.RunAsync(Context, query, default));
-            Assert.AreEqual("SEARCH_TIMEOUT", timed.Code);
+            Assert.AreEqual(ErrorCode.SearchTimeout, timed.Code);
+            Assert.AreEqual(new ErrorDetails(ErrorReason.Deadline, 800, ErrorUnit.Milliseconds), timed.Details);
             Assert.HasCount(5, Directory.GetFiles(temp, "*.ready"));
             foreach (var marker in Directory.GetFiles(temp, "*.ready"))
             {
@@ -402,6 +564,15 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
 
     #region Private Methods
 
+    private static void AssertDetails(JsonElement envelope, string reason, long limit, string unit)
+    {
+        var details = envelope.GetProperty("error").GetProperty("details");
+        CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.AreEqual(reason, details.GetProperty("reason").GetString());
+        Assert.AreEqual(limit, details.GetProperty("limit").GetInt64());
+        Assert.AreEqual(unit, details.GetProperty("unit").GetString());
+    }
+
     private static async Task<string> Register(HttpClient client)
     {
         var reply = await CallToolAsync(client, "create_project", new { project_name = "Corpus" });
@@ -410,8 +581,8 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         return id;
     }
 
-    private static Task<JsonElement> Note(HttpClient client, string path, string content) =>
-        CallToolAsync(client, "create_memory", new { context_id = Context, path, content });
+    private static Task<JsonElement> Note(HttpClient client, string projectId, string path, string content) =>
+        CallToolAsync(client, "create_memory", new { context_id = Context, expected_project_id = projectId, path, content });
 
     #endregion
 

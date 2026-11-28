@@ -15,7 +15,9 @@ using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Database;
 using ProjectMemory.Hosting;
+using ProjectMemory.Routing;
 using ProjectMemory.Search;
+using ProjectMemory.Tools;
 using Serilog.Core;
 using Serilog.Events;
 
@@ -44,10 +46,10 @@ public sealed class ServerHostTests : ServerHostTestBase
     #region Tests
 
     /// <summary>
-    /// Verifies that MCP initializes and lists no unimplemented tools with optional auth enabled or disabled.
+    /// Verifies that MCP initializes with server instructions and lists the implemented tools with optional auth enabled or disabled.
     /// </summary>
     /// <param name="token">The optional bearer token used by the server and client.</param>
-    /// <returns>A task that completes when the test has verified that MCP initializes and lists no unimplemented tools with optional auth enabled or disabled.</returns>
+    /// <returns>A task that completes after verifying initialization instructions and tool discovery.</returns>
     [TestMethod]
     [DataRow(null)]
     [DataRow("")]
@@ -62,6 +64,17 @@ public sealed class ServerHostTests : ServerHostTestBase
         var result = await ReadResultAsync(init);
         Assert.AreEqual("ProjectMemory", result.GetProperty("serverInfo").GetProperty("name").GetString());
         Assert.AreEqual("2025-11-25", result.GetProperty("protocolVersion").GetString());
+        var instructions = result.GetProperty("instructions").GetString()!;
+        Assert.IsTrue(instructions.Contains("exact bound context_id", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("read the complete note", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("next_byte_offset", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("is_complete", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("expected_content_hash", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("expected_project_id", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("error.details", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("Verify uncertain mutation outcomes", StringComparison.Ordinal));
+        Assert.IsTrue(instructions.Contains("explicit user approval", StringComparison.Ordinal));
         Assert.IsTrue(result.GetProperty("capabilities").TryGetProperty("tools", out _));
         using var notification = await SendAsync(client, """{"jsonrpc":"2.0","method":"notifications/initialized"}""");
         Assert.AreEqual(HttpStatusCode.Accepted, notification.StatusCode);
@@ -100,6 +113,16 @@ public sealed class ServerHostTests : ServerHostTestBase
         var match = properties.GetProperty("match").GetProperty("properties");
         var files = properties.GetProperty("files").GetProperty("properties");
         var output = properties.GetProperty("output").GetProperty("properties");
+        AssertStringEnumSchema<SearchSyntax>(match.GetProperty("syntax"));
+        AssertStringEnumSchema<SearchEngine>(match.GetProperty("engine"));
+        AssertStringEnumSchema<SearchCase>(match.GetProperty("case"));
+        AssertStringEnumSchema<SearchBoundary>(match.GetProperty("boundary"));
+        AssertStringEnumSchema<SearchView>(output.GetProperty("view"));
+        Assert.AreEqual("literal", match.GetProperty("syntax").GetProperty("default").GetString());
+        Assert.AreEqual("default", match.GetProperty("engine").GetProperty("default").GetString());
+        Assert.AreEqual("ignore", match.GetProperty("case").GetProperty("default").GetString());
+        Assert.AreEqual("any", match.GetProperty("boundary").GetProperty("default").GetString());
+        Assert.AreEqual("lines", output.GetProperty("view").GetProperty("default").GetString());
         foreach (var array in new[] { match.GetProperty("alternatives"), files.GetProperty("include"), files.GetProperty("exclude") })
         {
             Assert.AreEqual(SearchRequest.MaximumListItems, array.GetProperty("maxItems").GetInt32());
@@ -182,7 +205,7 @@ public sealed class ServerHostTests : ServerHostTestBase
         using var client = fixture.CreateClient();
         foreach (var method in new[] { HttpMethod.Get, HttpMethod.Post, HttpMethod.Delete })
         {
-            foreach (var header in new string?[] { null, "Bearer wrong", "Basic isolated-test-token", "Bearer", "Bearer isolated-test-token, Bearer isolated-test-token" })
+            foreach (var header in new[] { null, "Bearer wrong", "Basic isolated-test-token", "Bearer", "Bearer isolated-test-token, Bearer isolated-test-token" })
             {
                 using var request = new HttpRequestMessage(method, "/mcp");
                 if (header is not null)
@@ -395,12 +418,26 @@ public sealed class ServerHostTests : ServerHostTestBase
 
     #region Private Methods
 
+    private static void AssertStringEnumSchema<TEnum>(JsonElement schema) where TEnum : struct, Enum
+    {
+        // The .NET schema exporter may express the string type through enum values alone.
+        if (schema.TryGetProperty("type", out var type))
+        {
+            Assert.AreEqual("string", type.GetString());
+        }
+
+        var options = AdministrationTools.SerializerOptions;
+        var expected = Enum.GetValues<TEnum>().Select(value => JsonSerializer.SerializeToElement(value, options).GetString()).ToArray();
+        CollectionAssert.AreEquivalent(expected, schema.GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray());
+    }
+
     private static void AssertToolDiscovery(JsonElement tools)
     {
         CollectionAssert.AreEquivalent(new[] { "list_projects", "create_project", "archive_project", "reactivate_project", "resolve_context", "list_context_bindings", "bind_context", "unbind_context", "create_memory", "read_memory", "update_memory", "delete_memory", "delete_project", "list_memories", "search_memories" }, tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray());
 
         foreach (var tool in tools.EnumerateArray())
         {
+            Assert.IsFalse(string.IsNullOrWhiteSpace(tool.GetProperty("description").GetString()));
             Assert.IsTrue(tool.TryGetProperty("outputSchema", out _));
             Assert.AreEqual(tool.GetProperty("name").GetString() is "unbind_context" or "update_memory" or "delete_memory" or "delete_project", tool.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());
             var output = tool.GetProperty("outputSchema");
@@ -414,10 +451,10 @@ public sealed class ServerHostTests : ServerHostTestBase
                 "resolve_context" => new[] { "context_id", "project_id", "project_name" },
                 "list_context_bindings" => new[] { "bindings", "offset", "limit", "has_more" },
                 "bind_context" => new[] { "context_id", "project_id", "changed" },
-                "create_memory" or "update_memory" or "delete_memory" => new[] { "path", "content_hash" },
-                "read_memory" => new[] { "path", "content_hash", "content" },
-                "list_memories" => new[] { "paths", "offset", "limit", "has_more" },
-                "search_memories" => new[] { "view", "matches", "files", "counts", "context", "offset", "limit", "has_more", "limited_by_request" },
+                "create_memory" or "update_memory" or "delete_memory" => new[] { "project_id", "path", "content_hash" },
+                "read_memory" => new[] { "project_id", "path", "content_hash", "content", "total_bytes", "byte_offset", "returned_bytes", "is_complete", "next_byte_offset" },
+                "list_memories" => new[] { "project_id", "paths", "offset", "limit", "has_more" },
+                "search_memories" => new[] { "project_id", "view", "matches", "files", "counts", "context", "offset", "limit", "has_more", "limited_by_request" },
                 "delete_project" => new[] { "project_id" },
                 _ => new[] { "context_id", "changed" }
             };
@@ -426,22 +463,88 @@ public sealed class ServerHostTests : ServerHostTestBase
             CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
             Assert.IsFalse(output.GetProperty("additionalProperties").GetBoolean());
             Assert.IsFalse(data.GetProperty("additionalProperties").GetBoolean());
-            Assert.IsFalse(output.GetProperty("properties").GetProperty("error").GetProperty("additionalProperties").GetBoolean());
+            var error = output.GetProperty("properties").GetProperty("error");
+            Assert.IsFalse(error.GetProperty("additionalProperties").GetBoolean());
+            CollectionAssert.AreEquivalent(new[] { "code", "message", "details" }, error.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
+            CollectionAssert.AreEquivalent(new[] { "code", "message", "details" }, error.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+            AssertStringEnumSchema<ErrorCode>(error.GetProperty("properties").GetProperty("code"));
+            var details = error.GetProperty("properties").GetProperty("details");
+            Assert.IsFalse(details.GetProperty("additionalProperties").GetBoolean());
+            CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
+            CollectionAssert.AreEquivalent(new[] { "reason", "limit", "unit" }, details.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+            AssertStringEnumSchema<ErrorReason>(details.GetProperty("properties").GetProperty("reason"));
+            Assert.AreEqual("integer", details.GetProperty("properties").GetProperty("limit").GetProperty("type").GetString());
+            AssertStringEnumSchema<ErrorUnit>(details.GetProperty("properties").GetProperty("unit"));
             var input = tool.GetProperty("inputSchema");
+            var description = tool.GetProperty("description").GetString()!;
+            var properties = input.GetProperty("properties");
+            switch (tool.GetProperty("name").GetString())
+            {
+                case "create_memory":
+                    Assert.IsTrue(description.Contains("ALREADY_EXISTS", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("content").GetProperty("description").GetString()!.Contains("without NUL", StringComparison.Ordinal));
+                    break;
+                case "read_memory":
+                    Assert.IsTrue(description.Contains("whole original file", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("untruncated", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("next_byte_offset", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("is_complete", StringComparison.Ordinal));
+                    CollectionAssert.AreEquivalent(new[] { "context_id", "path", "start_line", "line_count", "byte_offset", "max_bytes" }, properties.EnumerateObject().Select(property => property.Name).ToArray());
+                    CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+                    Assert.IsTrue(properties.GetProperty("max_bytes").GetProperty("description").GetString()!.Contains("no additional limit", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("byte_offset").GetProperty("description").GetString()!.Contains("next_byte_offset", StringComparison.Ordinal));
+                    break;
+                case "update_memory":
+                    Assert.IsTrue(description.Contains("preserve unrelated content", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("expected_content_hash").GetProperty("description").GetString()!.Contains("read_memory", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("content").GetProperty("description").GetString()!.Contains("without NUL", StringComparison.Ordinal));
+                    break;
+                case "list_projects":
+                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("projects").GetProperty("items").GetProperty("properties").GetProperty("status"));
+                    break;
+                case "create_project":
+                case "archive_project":
+                case "reactivate_project":
+                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("project").GetProperty("properties").GetProperty("status"));
+                    break;
+                case "search_memories":
+                    AssertStringEnumSchema<SearchView>(data.GetProperty("properties").GetProperty("view"));
+                    Assert.IsTrue(description.Contains("error.details", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("smaller output pages", StringComparison.Ordinal));
+                    Assert.IsTrue(properties.GetProperty("output").GetProperty("description").GetString()!.Contains("not scan budgets", StringComparison.Ordinal));
+                    break;
+                case "delete_project":
+                    Assert.IsTrue(description.Contains("no server-side second confirmation", StringComparison.Ordinal));
+                    break;
+            }
+
             var required = tool.GetProperty("name").GetString() switch
             {
-                "create_memory" => new[] { "context_id", "path", "content" },
+                "create_memory" => new[] { "context_id", "expected_project_id", "path", "content" },
                 "read_memory" => new[] { "context_id", "path" },
                 "list_memories" => new[] { "context_id" },
                 "search_memories" => new[] { "context_id", "query" },
-                "update_memory" => new[] { "context_id", "path", "content", "expected_content_hash" },
-                "delete_memory" => new[] { "context_id", "path", "expected_content_hash" },
+                "update_memory" => new[] { "context_id", "expected_project_id", "path", "content", "expected_content_hash" },
+                "delete_memory" => new[] { "context_id", "expected_project_id", "path", "expected_content_hash" },
                 "delete_project" => new[] { "project_id" },
                 _ => null
             };
             if (required is not null)
             {
                 CollectionAssert.AreEquivalent(required, input.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+            }
+
+            if (tool.GetProperty("name").GetString() is "list_memories" or "search_memories" or "read_memory" or "create_memory" or "update_memory" or "delete_memory")
+            {
+                Assert.IsTrue(data.GetProperty("required").EnumerateArray().Any(field => field.GetString() == "project_id"));
+                Assert.AreEqual("uuid", data.GetProperty("properties").GetProperty("project_id").GetProperty("format").GetString());
+            }
+
+            if (tool.GetProperty("name").GetString() is "create_memory" or "update_memory" or "delete_memory")
+            {
+                Assert.AreEqual("uuid", properties.GetProperty("expected_project_id").GetProperty("format").GetString());
+                Assert.IsTrue(description.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));
+                CollectionAssert.AreEquivalent(required!, properties.EnumerateObject().Select(property => property.Name).ToArray());
             }
 
             if (tool.GetProperty("name").GetString() is "list_memories" or "search_memories")

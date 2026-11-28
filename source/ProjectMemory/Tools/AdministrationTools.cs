@@ -16,9 +16,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
-using ProjectMemory.Project;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Project;
 using ProjectMemory.Routing;
+using ProjectMemory.Search;
 
 /// <summary>
 /// Exposes project and context administration operations as attributed MCP methods.
@@ -34,7 +35,19 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerOptions.Default)
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters =
+        {
+            new JsonStringEnumConverter<ErrorCode>(allowIntegerValues: false),
+            new JsonStringEnumConverter<ErrorReason>(allowIntegerValues: false),
+            new JsonStringEnumConverter<ErrorUnit>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchSyntax>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchEngine>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchCase>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchBoundary>(allowIntegerValues: false),
+            new JsonStringEnumConverter<SearchView>(allowIntegerValues: false),
+            new JsonStringEnumConverter<ProjectStatus>(allowIntegerValues: false)
+        }
     };
 
     #endregion
@@ -66,7 +79,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the registry query.</param>
     /// <returns>A task containing the project page or a structured error, with matching JSON text.</returns>
     [McpServerTool(Name = "list_projects", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectListResult>))]
-    [Description("List registered active and archived projects without selecting a default project.")]
+    [Description("List registered active and archived projects and their immutable project IDs. Follow has_more for additional pages. Does not select a default project.")]
     public Task<CallToolResult> ListProjectsAsync(
         [Description("Number of projects to skip."), Range(0, int.MaxValue)] int offset = 0,
         [Description("Page size from 1 through 200."), Range(1, 200)] int limit = 50,
@@ -82,7 +95,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel project creation.</param>
     /// <returns>A task containing the created project or a structured validation or storage error.</returns>
     [McpServerTool(Name = "create_project", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectResult>))]
-    [Description("Create an active project with a server-issued immutable ID. No host path can be supplied.")]
+    [Description("Create an active project with a server-issued immutable ID. Obtain explicit user approval. Does not bind a context; no host path can be supplied.")]
     public Task<CallToolResult> CreateProjectAsync(
         [Description("Project display name, from 1 through 255 characters."), MinLength(1), MaxLength(255)] string project_name,
         CancellationToken cancellationToken = default)
@@ -97,9 +110,9 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the status change.</param>
     /// <returns>A task containing the archived project and change flag, or a structured error.</returns>
     [McpServerTool(Name = "archive_project", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectStatusResult>))]
-    [Description("Preserve the project and bindings but block ordinary context resolution.")]
+    [Description("Archive the selected project, preserving its files and bindings while blocking scoped memory operations. Obtain explicit user approval.")]
     public Task<CallToolResult> ArchiveProjectAsync(
-        [Description("Immutable project UUID in hyphenated form.")] string project_id,
+        [Description("Exact immutable project UUID from project discovery, in hyphenated form.")] string project_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.SetProjectStatusAsync(project_id, ProjectStatus.Archived, cancellationToken));
@@ -112,9 +125,9 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the status change.</param>
     /// <returns>A task containing the active project and change flag, or a structured error.</returns>
     [McpServerTool(Name = "reactivate_project", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectStatusResult>))]
-    [Description("Reactivate an explicitly selected archived project without changing its bindings.")]
+    [Description("Reactivate the selected archived project, retaining its files and bindings. Obtain explicit user approval.")]
     public Task<CallToolResult> ReactivateProjectAsync(
-        [Description("Immutable project UUID in hyphenated form.")] string project_id,
+        [Description("Exact immutable project UUID from project discovery, in hyphenated form.")] string project_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.SetProjectStatusAsync(project_id, ProjectStatus.Active, cancellationToken));
@@ -127,7 +140,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the route lookup.</param>
     /// <returns>A task containing the resolved project identity or a structured resolution error.</returns>
     [McpServerTool(Name = "resolve_context", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextResolutionResult>))]
-    [Description("Resolve an exact case-sensitive git:, chat: or local: ID. Git origin derivation and the no-remotes requirement for local: are client responsibilities.")]
+    [Description("Resolve an exact case-sensitive git:, chat: or local: ID to its active project. Does not create or bind a context. Git origin derivation and the no-remotes requirement for local: are client responsibilities.")]
     public Task<CallToolResult> ResolveContextAsync(
         [Description("Exact git:, chat: or local: key with 1-255 visible ASCII suffix characters."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         CancellationToken cancellationToken = default)
@@ -144,7 +157,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the binding query.</param>
     /// <returns>A task containing the binding page or a structured error, including archived projects.</returns>
     [McpServerTool(Name = "list_context_bindings", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextBindingListResult>))]
-    [Description("List exact context bindings globally or for an explicit project, including archived projects.")]
+    [Description("List exact context bindings globally or for an explicit project, including archived projects. Follow has_more for additional pages; does not select or change a binding.")]
     public Task<CallToolResult> ListContextBindingsAsync(
         [Description("Optional immutable project UUID; omit to include all projects.")] string? project_id = null,
         [Description("Number of bindings to skip."), Range(0, int.MaxValue)] int offset = 0,
@@ -162,10 +175,10 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the binding transaction.</param>
     /// <returns>A task containing the binding and change flag, or a structured validation or conflict error.</returns>
     [McpServerTool(Name = "bind_context", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextBindingResult>))]
-    [Description("Explicitly bind an exact context to an active project. Confirm an identical active binding; refuse a different owner. Use unbind then bind to move it.")]
+    [Description("With explicit user approval, bind an exact context to an active project. Confirm an identical active binding; refuse a different owner. Reassignment requires separate unbind then bind.")]
     public Task<CallToolResult> BindContextAsync(
-        [Description("Exact git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
-        [Description("Immutable UUID of the active target project.")] string project_id,
+        [Description("Exact case-sensitive git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("Exact immutable UUID of the active target project from project discovery.")] string project_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.BindAsync(context_id, project_id, cancellationToken));
@@ -178,9 +191,9 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">The token used to cancel the binding removal.</param>
     /// <returns>A task confirming binding removal or containing a structured error.</returns>
     [McpServerTool(Name = "unbind_context", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ContextUnbindingResult>))]
-    [Description("Remove only an explicit context binding, preserving its project and other bindings.")]
+    [Description("With explicit user approval, remove only the named context binding. Preserve its project, files and other bindings. Scoped operations through the removed binding stop working.")]
     public Task<CallToolResult> UnbindContextAsync(
-        [Description("Exact git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("Exact case-sensitive git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         CancellationToken cancellationToken = default)
     {
         return ExecuteAsync(() => projectManager.UnbindAsync(context_id, cancellationToken));
@@ -193,8 +206,8 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     /// <param name="cancellationToken">Cancellation between recoverable steps.</param>
     /// <returns>The deleted ID or a structured error.</returns>
     [McpServerTool(Name = "delete_project", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectDeletedResult>))]
-    [Description("Permanently delete this active or archived project, including all files and context bindings, in one call.")]
-    public Task<CallToolResult> DeleteProjectAsync([Description("Immutable project UUID in hyphenated form.")] string project_id, CancellationToken cancellationToken = default) =>
+    [Description("Permanently delete the selected active or archived project, including all files and context bindings, in one call. Obtain explicit approval for the exact project UUID; no server-side second confirmation.")]
+    public Task<CallToolResult> DeleteProjectAsync([Description("Exact immutable project UUID from project discovery, in hyphenated form.")] string project_id, CancellationToken cancellationToken = default) =>
         ExecuteAsync(() => deletion.DeleteAsync(project_id, cancellationToken));
 
     /// <summary>
@@ -214,9 +227,15 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
                 projectId["format"] = "uuid";
             }
 
+            if (input["properties"]?["expected_project_id"] is JsonObject expectedProjectId)
+            {
+                expectedProjectId["type"] = "string";
+                expectedProjectId["format"] = "uuid";
+            }
+
             if (tool.ProtocolTool.Name == "search_memories")
             {
-                Search.SearchRequest.DescribeSchema(input);
+                SearchRequest.DescribeSchema(input);
             }
 
             tool.ProtocolTool.InputSchema = JsonSerializer.SerializeToElement(input);
@@ -240,16 +259,16 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
 
             var schema = tool.ProtocolTool.InputSchema;
             var properties = schema.GetProperty("properties");
-            var arguments = request.Params?.Arguments;
+            var arguments = request.Params.Arguments;
             if (arguments is not null)
             {
                 foreach (var argument in arguments)
                 {
                     if (!properties.TryGetProperty(argument.Key, out var property))
-                        return Encode(AdministrationResponse<object>.Failure("INVALID_ARGUMENT"));
+                        return Encode(AdministrationResponse<object>.Failure(ErrorCode.InvalidArgument));
 
                     if (!IsValidArgument(property, argument.Value))
-                        return Encode(AdministrationResponse<object>.Failure(argument.Key == "context_id" ? "INVALID_CONTEXT" : "INVALID_ARGUMENT"));
+                        return Encode(AdministrationResponse<object>.Failure(argument.Key == "context_id" ? ErrorCode.InvalidContext : ErrorCode.InvalidArgument));
                 }
             }
 
@@ -259,7 +278,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
                 {
                     var name = field.GetString()!;
                     if (arguments is null || !arguments.ContainsKey(name))
-                        return Encode(AdministrationResponse<object>.Failure(name == "context_id" ? "INVALID_CONTEXT" : "INVALID_ARGUMENT"));
+                        return Encode(AdministrationResponse<object>.Failure(name == "context_id" ? ErrorCode.InvalidContext : ErrorCode.InvalidArgument));
                 }
             }
 
@@ -281,12 +300,12 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
         }
         catch (MemoryFileException exception)
         {
-            return Encode(AdministrationResponse<TData>.Failure(exception.Code));
+            return Encode(AdministrationResponse<TData>.Failure(exception.Code, exception.Details));
         }
         catch (Exception exception) when (exception is SqliteException or DbUpdateException or IOException or UnauthorizedAccessException)
         {
             logger.LogError("Storage operation failed ({ErrorType}).", exception.GetType().Name);
-            return Encode(AdministrationResponse<TData>.Failure("STORAGE_UNAVAILABLE"));
+            return Encode(AdministrationResponse<TData>.Failure(ErrorCode.StorageUnavailable));
         }
     }
 
@@ -299,6 +318,11 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
 
     private static bool IsValidArgument(JsonElement property, JsonElement value)
     {
+        // String enum schemas may omit type. Check exact wire names before SDK binding,
+        // whose standard enum converter also accepts case-insensitive names.
+        if (property.TryGetProperty("enum", out var allowedValues))
+            return IsValidString(value, allowedValues);
+
         var type = property.GetProperty("type");
         bool HasType(string name) => type.ValueKind == JsonValueKind.String ? type.GetString() == name
             : type.EnumerateArray().Any(item => item.GetString() == name);
@@ -315,12 +339,18 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
             return value.ValueKind == JsonValueKind.Array
                 && (!property.TryGetProperty("maxItems", out var maxItems) || value.GetArrayLength() <= maxItems.GetInt32())
                 && value.EnumerateArray().All(item => IsValidArgument(property.GetProperty("items"), item));
+        return IsValidString(value);
+    }
+
+    private static bool IsValidString(JsonElement value, JsonElement allowedValues = default)
+    {
         if (value.ValueKind != JsonValueKind.String)
             return false;
         try
         {
             // Reject malformed escaped UTF-16 before SDK parameter binding can expose a parser exception.
-            return value.GetString() is not null;
+            return value.GetString() is { } text && (allowedValues.ValueKind == JsonValueKind.Undefined
+                || allowedValues.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.GetString() == text));
         }
         catch (InvalidOperationException)
         {
@@ -343,7 +373,7 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
 /// <param name="ProjectId">The immutable server-issued project identifier.</param>
 /// <param name="ProjectName">The human-readable project name.</param>
 /// <param name="Status">The serialized lifecycle state, active or archived.</param>
-internal sealed record ProjectDetails(Guid ProjectId, string ProjectName, string Status);
+internal sealed record ProjectDetails(Guid ProjectId, string ProjectName, ProjectStatus Status);
 
 /// <summary>
 /// Contains the project returned by creation.

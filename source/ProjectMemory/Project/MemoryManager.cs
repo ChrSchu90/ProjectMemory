@@ -34,39 +34,38 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     #region Public Methods
 
     /// <summary>
-    /// Resolves a context then rechecks its active identity inside the filesystem critical section.
+    /// Resolves a context and performs a synchronous read under the revalidated project guard.
     /// </summary>
     /// <param name="context">The exact supplied context ID.</param>
-    /// <param name="access">The sharing mode required by the operation.</param>
-    /// <param name="operation">The bounded operation on the revalidated project.</param>
+    /// <param name="operation">The bounded read on the revalidated project.</param>
     /// <param name="token">Cancellation before file access.</param>
-    /// <returns>The operation result or a closed validation or routing error.</returns>
-    internal async Task<AdministrationResponse<T>> RunAsync<T>(string context, ProjectAccess access, Func<Guid, T> operation, CancellationToken token) where T : class
-        => await RunOperationAsync(context, access, id => Task.FromResult(operation(id)), token).ConfigureAwait(false);
+    /// <returns>The operation result or a closed routing error.</returns>
+    internal Task<AdministrationResponse<T>> RunAsync<T>(string context, Func<Guid, T> operation, CancellationToken token) where T : class
+        => RunOperationAsync(context, id => Task.FromResult(operation(id)), token);
 
-    /// <summary>Revalidates the route and retains admission until the asynchronous operation finishes.</summary>
+    /// <summary>
+    /// Revalidates the route and retains shared admission until the asynchronous read finishes.
+    /// </summary>
     /// <param name="context">Exact bound context.</param>
-    /// <param name="access">Required project access.</param>
-    /// <param name="operation">Work performed under the guard.</param>
+    /// <param name="operation">Read performed under the guard.</param>
     /// <param name="token">Cancellation during routing or admission.</param>
     /// <returns>The versioned operation result.</returns>
-    internal async Task<AdministrationResponse<T>> RunOperationAsync<T>(string context, ProjectAccess access, Func<Guid, Task<T>> operation, CancellationToken token) where T : class
+    internal Task<AdministrationResponse<T>> RunOperationAsync<T>(string context, Func<Guid, Task<T>> operation, CancellationToken token) where T : class
+        => RunCoreAsync(context, ProjectAccess.Read, null, operation, token);
+
+    /// <summary>
+    /// Pins a mutation to the expected project while retaining exact context routing and exclusive admission.
+    /// </summary>
+    /// <param name="context">Exact bound context.</param>
+    /// <param name="expectedProjectId">The previously observed nonempty project UUID in hyphenated form.</param>
+    /// <param name="operation">Mutation performed only after the target identity has been revalidated.</param>
+    /// <param name="token">Cancellation during routing, admission or mutation.</param>
+    /// <returns>The versioned mutation result or a closed validation or routing error.</returns>
+    internal Task<AdministrationResponse<T>> RunWriteAsync<T>(string context, string expectedProjectId, Func<Guid, T> operation, CancellationToken token) where T : class
     {
-        var initial = await projects.ResolveAsync(context, token).ConfigureAwait(false);
-        if (!initial.Ok)
-            return AdministrationResponse<T>.Failure(initial.Error!.Code);
-        var id = initial.Data!.ProjectId;
-        checkpoint?.Invoke(LifecycleCheckpoint.Routed);
-        return await locks.RunAsync(id, access, async () =>
-        {
-            var current = await projects.ResolveAsync(context, token).ConfigureAwait(false);
-            if (!current.Ok)
-                return AdministrationResponse<T>.Failure(current.Error!.Code);
-            if (current.Data!.ProjectId != id)
-                return AdministrationResponse<T>.Failure("CONFLICT");
-            token.ThrowIfCancellationRequested();
-            return AdministrationResponse<T>.Success(await operation(id).ConfigureAwait(false));
-        }, token).ConfigureAwait(false);
+        if (!ProjectManager.ValidProjectId(expectedProjectId, out var id))
+            return Task.FromResult(AdministrationResponse<T>.Failure(ErrorCode.InvalidArgument));
+        return RunCoreAsync(context, ProjectAccess.Write, id, projectId => Task.FromResult(operation(projectId)), token);
     }
 
     /// <summary>
@@ -79,6 +78,28 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     #endregion
 
     #region Private Methods
+
+    private async Task<AdministrationResponse<T>> RunCoreAsync<T>(string context, ProjectAccess access, Guid? expectedProjectId, Func<Guid, Task<T>> operation, CancellationToken token) where T : class
+    {
+        var initial = await projects.ResolveAsync(context, token).ConfigureAwait(false);
+        if (!initial.Ok)
+            return AdministrationResponse<T>.Failure(initial.Error!.Code);
+        var id = initial.Data!.ProjectId;
+        checkpoint?.Invoke(LifecycleCheckpoint.Routed);
+        return await locks.RunAsync(id, access, async () =>
+        {
+            var current = await projects.ResolveAsync(context, token).ConfigureAwait(false);
+            if (!current.Ok)
+                return AdministrationResponse<T>.Failure(current.Error!.Code);
+            // The expected UUID is a precondition, never an alternative routing target.
+            if (expectedProjectId.HasValue && current.Data!.ProjectId != expectedProjectId.Value)
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectMismatch);
+            if (current.Data!.ProjectId != id)
+                return AdministrationResponse<T>.Failure(ErrorCode.Conflict);
+            token.ThrowIfCancellationRequested();
+            return AdministrationResponse<T>.Success(await operation(id).ConfigureAwait(false));
+        }, token).ConfigureAwait(false);
+    }
 
     #endregion
 }

@@ -92,18 +92,20 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
         var otherFile = Path.Combine(host.Root, "projects", secondId, "Notes", "other.md");
         var created = await CallAsync(client, "create_memory", new()
         {
-            ["context_id"] = FirstContext, ["path"] = MemoryPath, ["content"] = content
+            ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["path"] = MemoryPath, ["content"] = content
         }, cancellationToken);
         await CallAsync(client, "create_memory", new()
         {
-            ["context_id"] = SecondContext, ["path"] = "Notes/other.md", ["content"] = otherContent
+            ["context_id"] = SecondContext, ["expected_project_id"] = secondId, ["path"] = "Notes/other.md", ["content"] = otherContent
         }, cancellationToken);
+        Assert.AreEqual(firstId, created.GetProperty("data").GetProperty("project_id").GetString());
         var hash = created.GetProperty("data").GetProperty("content_hash").GetString()!;
         Assert.AreEqual(Hash(content), hash);
         Assert.AreEqual(content, await File.ReadAllTextAsync(file, cancellationToken));
         Assert.AreEqual(otherContent, await File.ReadAllTextAsync(otherFile, cancellationToken));
 
         var read = await CallAsync(client, "read_memory", new() { ["context_id"] = FirstContext, ["path"] = MemoryPath }, cancellationToken);
+        Assert.AreEqual(firstId, read.GetProperty("data").GetProperty("project_id").GetString());
         Assert.AreEqual(content, read.GetProperty("data").GetProperty("content").GetString());
         Assert.AreEqual(hash, read.GetProperty("data").GetProperty("content_hash").GetString());
         var listed = await CallAsync(client, "list_memories", new() { ["context_id"] = FirstContext }, cancellationToken);
@@ -127,14 +129,14 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
 
         await CallAsync(client, "update_memory", new()
         {
-            ["context_id"] = FirstContext, ["path"] = MemoryPath, ["content"] = "Wrong write", ["expected_content_hash"] = new string('0', 64)
+            ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["path"] = MemoryPath, ["content"] = "Wrong write", ["expected_content_hash"] = new string('0', 64)
         }, cancellationToken, "CONFLICT");
         Assert.AreEqual(content, await File.ReadAllTextAsync(file, cancellationToken));
 
         const string replacement = "# Session\nResolved issue.\n";
         var updated = await CallAsync(client, "update_memory", new()
         {
-            ["context_id"] = FirstContext, ["path"] = MemoryPath, ["content"] = replacement, ["expected_content_hash"] = hash
+            ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["path"] = MemoryPath, ["content"] = replacement, ["expected_content_hash"] = hash
         }, cancellationToken);
         var newHash = updated.GetProperty("data").GetProperty("content_hash").GetString()!;
         Assert.AreEqual(Hash(replacement), newHash);
@@ -144,7 +146,7 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
 
         await CallAsync(client, "delete_memory", new()
         {
-            ["context_id"] = FirstContext, ["path"] = MemoryPath, ["expected_content_hash"] = newHash
+            ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["path"] = MemoryPath, ["expected_content_hash"] = newHash
         }, cancellationToken);
         Assert.IsFalse(File.Exists(file));
         Assert.IsTrue(File.Exists(otherFile));
@@ -191,7 +193,7 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
         await CallAsync(firstClient, "bind_context", new() { ["context_id"] = contextId, ["project_id"] = projectId }, cancellationToken);
         var created = await CallAsync(firstClient, "create_memory", new()
         {
-            ["context_id"] = contextId, ["path"] = MemoryPath, ["content"] = original
+            ["context_id"] = contextId, ["expected_project_id"] = projectId, ["path"] = MemoryPath, ["content"] = original
         }, cancellationToken);
         var originalHash = created.GetProperty("data").GetProperty("content_hash").GetString()!;
         var file = Path.Combine(host.Root, "projects", projectId, "Notes", "session.md");
@@ -204,11 +206,11 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
 
         var firstWrite = firstClient.CallToolAsync("update_memory", new Dictionary<string, object?>
         {
-            ["context_id"] = contextId, ["path"] = MemoryPath, ["content"] = firstUpdate, ["expected_content_hash"] = originalHash
+            ["context_id"] = contextId, ["expected_project_id"] = projectId, ["path"] = MemoryPath, ["content"] = firstUpdate, ["expected_content_hash"] = originalHash
         }, cancellationToken: cancellationToken).AsTask();
         var secondWrite = secondClient.CallToolAsync("update_memory", new Dictionary<string, object?>
         {
-            ["context_id"] = contextId, ["path"] = MemoryPath, ["content"] = secondUpdate, ["expected_content_hash"] = originalHash
+            ["context_id"] = contextId, ["expected_project_id"] = projectId, ["path"] = MemoryPath, ["content"] = secondUpdate, ["expected_content_hash"] = originalHash
         }, cancellationToken: cancellationToken).AsTask();
         var results = await Task.WhenAll(firstWrite, secondWrite);
         Assert.AreNotEqual(results[0].IsError is true, results[1].IsError is true, "Exactly one CAS update must succeed.");
@@ -263,7 +265,7 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
                 await CallAsync(client, "bind_context", new() { ["context_id"] = contextId, ["project_id"] = projectId }, cancellationToken);
                 var created = await CallAsync(client, "create_memory", new()
                 {
-                    ["context_id"] = contextId, ["path"] = MemoryPath, ["content"] = content
+                    ["context_id"] = contextId, ["expected_project_id"] = projectId, ["path"] = MemoryPath, ["content"] = content
                 }, cancellationToken);
                 originalHash = created.GetProperty("data").GetProperty("content_hash").GetString()!;
                 Assert.AreEqual(Hash(content), originalHash);
@@ -300,7 +302,7 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
 
                 var updated = await CallAsync(client, "update_memory", new()
                 {
-                    ["context_id"] = contextId, ["path"] = MemoryPath, ["content"] = replacement, ["expected_content_hash"] = originalHash
+                    ["context_id"] = contextId, ["expected_project_id"] = projectId, ["path"] = MemoryPath, ["content"] = replacement, ["expected_content_hash"] = originalHash
                 }, cancellationToken);
                 Assert.AreEqual(Hash(replacement), updated.GetProperty("data").GetProperty("content_hash").GetString());
                 Assert.AreEqual(replacement, await File.ReadAllTextAsync(file, cancellationToken));

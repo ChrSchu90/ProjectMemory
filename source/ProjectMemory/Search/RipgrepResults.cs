@@ -7,12 +7,17 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Tools;
 
 /// <summary>Validates ripgrep JSONL and projects completed match records into one deterministic page.</summary>
+/// <param name="projectId">The revalidated project UUID.</param>
 /// <param name="request">Validated selection and result options.</param>
-internal sealed class RipgrepResults(SearchRequest request)
+internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
 {
     #region Static Fields
+
+    private const int MaxSubmatches = 16384;
+    private const int MaxContextLines = 20000;
 
     #endregion
 
@@ -52,7 +57,7 @@ internal sealed class RipgrepResults(SearchRequest request)
         var sorted = _hits.OrderBy(h => h.Path, StringComparer.Ordinal).ThenBy(h => h.Line).ThenBy(h => h.Submatches.FirstOrDefault()?.StartByte ?? 0);
         var hits = sorted.GroupBy(h => h.Path).SelectMany(g => g.Take(options.MaxHitsPerFile ?? int.MaxValue)).ToArray();
         var counts = hits.GroupBy(h => h.Path).Select(g => new SearchCount(g.Key, g.Count(), g.Sum(h => h.Submatches.Length))).ToArray();
-        var page = options.View == "lines" ? hits.Skip(options.Offset).Take(options.Limit).ToArray() : [];
+        var page = options.View == SearchView.Lines ? hits.Skip(options.Offset).Take(options.Limit).ToArray() : [];
         var files = counts.Skip(options.Offset).Take(options.Limit).ToArray();
         var context = new HashSet<(string, int)>();
         foreach (var hit in page)
@@ -71,16 +76,16 @@ internal sealed class RipgrepResults(SearchRequest request)
 
         var surroundings = context.Where(_context.ContainsKey).Select(key => _context[key])
             .OrderBy(c => c.Path, StringComparer.Ordinal).ThenBy(c => c.Line).ToArray();
-        return new(options.View, page, options.View == "files" ? files.Select(c => c.Path).ToArray() : [],
-            options.View == "counts" ? files : [], surroundings, options.Offset, options.Limit,
-            (options.View == "lines" ? hits.Length : counts.Length) - options.Offset > options.Limit, hits.Length < _hits.Count);
+        return new(projectId, options.View, page, options.View == SearchView.Files ? files.Select(c => c.Path).ToArray() : [],
+            options.View == SearchView.Counts ? files : [], surroundings, options.Offset, options.Limit,
+            (options.View == SearchView.Lines ? hits.Length : counts.Length) - options.Offset > options.Limit, hits.Length < _hits.Count);
     }
 
     #endregion
 
     #region Private Methods
 
-    private static MemoryFileException Invalid() => new("SEARCH_PROTOCOL");
+    private static MemoryFileException Invalid() => new(ErrorCode.SearchProtocol);
 
     private static string Text(JsonElement value)
     {
@@ -105,8 +110,8 @@ internal sealed class RipgrepResults(SearchRequest request)
         var spans = new List<SearchSpan>();
         foreach (var sub in data.GetProperty("submatches").EnumerateArray())
         {
-            if (++_spans > 16384)
-                throw new MemoryFileException("SCAN_LIMIT");
+            if (++_spans > MaxSubmatches)
+                throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.Submatches, MaxSubmatches, ErrorUnit.Submatches));
             var start = sub.GetProperty("start").GetInt32();
             var end = sub.GetProperty("end").GetInt32();
             if (start < 0 || start > end || end > utf8.Length || (spans.Count > 0 && start < spans[^1].EndByte)
@@ -119,13 +124,14 @@ internal sealed class RipgrepResults(SearchRequest request)
         var last = checked(line + body.AsSpan().Count('\n'));
         if (request.Output.Before + request.Output.After > 0)
         {
-            if (last - line + _context.Count > 20000)
-                throw new MemoryFileException("SCAN_LIMIT");
             var number = line;
             foreach (var part in body.Split('\n'))
             {
+                var key = (path, number);
+                if (_context.Count >= MaxContextLines && !_context.ContainsKey(key))
+                    throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.ContextLines, MaxContextLines, ErrorUnit.Lines));
                 var (excerpt, truncated) = Clip(part.TrimEnd('\r'), 0);
-                _context[(path, number)] = new(path, number, excerpt, truncated);
+                _context[key] = new(path, number, excerpt, truncated);
                 number++;
             }
         }
