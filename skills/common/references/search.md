@@ -104,7 +104,7 @@ Search is bounded by project scope, exact path validation, Markdown-only selecti
 | `record_bytes` | 262144 | `bytes` | Read a known relevant file directly (use optional byte pagination when needed), or narrow the pattern/scope. |
 | `records` | 20000 | `records` | Narrow the scope or pattern. |
 | `submatches` | 16384 | `submatches` | Use a more selective pattern or narrower scope. |
-| `context_lines` | 20000 | `lines` | Reduce `output.before`/`output.after`, or narrow the scope/pattern. This is the context collection check budget, not an exact count of returned context lines. |
+| `context_lines` | 20000 | `lines` | Reduce `output.before`/`output.after`, or narrow the scope/pattern. This is the maximum number of distinct (path, line number) pairs collected for context, including match lines, across the search. Returned context is only the requested page projection. |
 | `deadline` | 10000 | `milliseconds` | Narrow the scope, or retry if temporary contention is plausible; the deadline includes slot and project-lock admission. |
 
 All reasons except `deadline` use `SCAN_LIMIT`; `deadline` uses `SEARCH_TIMEOUT`. The stdout and record-count budgets are cumulative over the search's ripgrep invocations, whereas stderr and individual record-size budgets apply per process or record. Directory entry and scan-time reasons also apply to `list_memories`. Never treat a budget error as a successful empty result.

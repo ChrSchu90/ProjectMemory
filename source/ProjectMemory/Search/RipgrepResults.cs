@@ -124,13 +124,14 @@ internal sealed class RipgrepResults(Guid projectId, SearchRequest request)
         var last = checked(line + body.AsSpan().Count('\n'));
         if (request.Output.Before + request.Output.After > 0)
         {
-            if (last - line + _context.Count > MaxContextLines)
-                throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.ContextLines, MaxContextLines, ErrorUnit.Lines));
             var number = line;
             foreach (var part in body.Split('\n'))
             {
+                var key = (path, number);
+                if (_context.Count >= MaxContextLines && !_context.ContainsKey(key))
+                    throw new MemoryFileException(ErrorCode.ScanLimit, new(ErrorReason.ContextLines, MaxContextLines, ErrorUnit.Lines));
                 var (excerpt, truncated) = Clip(part.TrimEnd('\r'), 0);
-                _context[(path, number)] = new(path, number, excerpt, truncated);
+                _context[key] = new(path, number, excerpt, truncated);
                 number++;
             }
         }

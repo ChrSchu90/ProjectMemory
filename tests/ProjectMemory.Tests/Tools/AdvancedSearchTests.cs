@@ -333,7 +333,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
         var results = new RipgrepResults(Guid.NewGuid(), new(@"a\n+", "", null, new(Syntax: SearchSyntax.Regex, Multiline: true), new(), new(Before: 1)));
         var batch = results.BeginBatch(["a.md"]);
         batch.Accept("""{"type":"begin","data":{"path":{"text":"a.md"}}}"""u8.ToArray());
-        var text = "a" + new string('\n', 20002);
+        var text = "a" + new string('\n', 20001);
         var record = JsonSerializer.SerializeToUtf8Bytes(new
         {
             type = "match",
@@ -344,6 +344,45 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             }
         });
         var error = Assert.ThrowsExactly<MemoryFileException>(() => batch.Accept(record));
+        Assert.AreEqual(ErrorCode.ScanLimit, error.Code);
+        Assert.AreEqual(new ErrorDetails(ErrorReason.ContextLines, 20000, ErrorUnit.Lines), error.Details);
+    }
+
+    /// <summary>
+    /// Verifies that overlapping records consume only distinct path and line pairs, exactly 20,000 lines are accepted, and a new line in another file exceeds the shared budget.
+    /// </summary>
+    [TestMethod]
+    public void ContextBudgetCountsDistinctFileLines()
+    {
+        static byte[] MatchRecord(string path, int line, string text) => JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "match",
+            data = new
+            {
+                path = new { text = path }, line_number = line, absolute_offset = 0,
+                lines = new { text }, submatches = new[] { new { match = new { text }, start = 0, end = text.Length } }
+            }
+        });
+
+        var results = new RipgrepResults(Guid.NewGuid(), new(@"(?s).+", "", null, new(Syntax: SearchSyntax.Regex, Multiline: true), new(), new(Before: 1)));
+        var first = results.BeginBatch(["a.md"]);
+        first.Accept("""{"type":"begin","data":{"path":{"text":"a.md"}}}"""u8.ToArray());
+        // The first record covers lines 1 through 19,999. The second adds only line 20,000.
+        first.Accept(MatchRecord("a.md", 1, "a" + new string('\n', 19998) + "a\n"));
+        first.Accept(MatchRecord("a.md", 19999, "a\na\n"));
+        // An overlapping record at capacity must not consume more context entries.
+        first.Accept(MatchRecord("a.md", 19998, "\na\na\n"));
+        first.Accept("""{"type":"end","data":{"path":{"text":"a.md"},"binary_offset":null,"stats":{"matches":3}}}"""u8.ToArray());
+        first.Accept("""{"type":"summary","data":{"stats":{"searches":1,"matches":3}}}"""u8.ToArray());
+        first.Complete(0);
+        var page = results.Page(default);
+        Assert.HasCount(3, page.Matches);
+        Assert.AreEqual(20000, page.Matches[^1].EndLine);
+        CollectionAssert.AreEqual(new[] { 19997, 19998 }, page.Context.Select(c => c.Line).ToArray());
+
+        var second = results.BeginBatch(["b.md"]);
+        second.Accept("""{"type":"begin","data":{"path":{"text":"b.md"}}}"""u8.ToArray());
+        var error = Assert.ThrowsExactly<MemoryFileException>(() => second.Accept(MatchRecord("b.md", 1, "a\n")));
         Assert.AreEqual(ErrorCode.ScanLimit, error.Code);
         Assert.AreEqual(new ErrorDetails(ErrorReason.ContextLines, 20000, ErrorUnit.Lines), error.Details);
     }
