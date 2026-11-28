@@ -12,7 +12,7 @@
 
 Every memory is a plain UTF-8 `.md` file addressed by its **exact project-relative path** within a selected server-owned project UUID root. Valid file paths are slash-separated, at most 16 components and 1,024 UTF-8 bytes in total; no component may be empty or start/end with a dot or space, and components use permitted letters, numbers, spaces, dots, hyphens, and underscores. Each component is at most 255 UTF-8 bytes. Prefer portable names that avoid Windows reserved device names such as `CON.md`, `NUL.md`, `COM1.md` or a parent folder named `AUX`; these are invalid on Windows. Do not supply absolute paths, `..`, a host storage root, titles, note UUIDs, or permalinks as selectors.
 
-No mandatory frontmatter, structured observation schema, database note index, graph, note lifecycle state, or server-side note ranking exists. User documentation conventions take priority; see [Note conventions](note-conventions.md) for optional defaults.
+Keep notes reasonably small and avoid NUL characters: search excludes NUL-containing files even if the service accepts them for storage. No mandatory frontmatter, structured observation schema, database note index, graph, note lifecycle state, or server-side note ranking exists. User documentation conventions take priority; see [Note conventions](note-conventions.md) for optional defaults.
 
 ## Create without duplicates
 

@@ -53,12 +53,21 @@ for client in "${clients[@]}"; do
         ' "$common_skill" > "$package_dir/SKILL.md"
     fi
 
-    if [[ "$client" == codex || "$client" == opencode ]]; then
-        mkdir -p "$package_dir/instructions"
-        cp "$common_dir/instructions/AGENTS.md" "$package_dir/instructions/AGENTS.md"
-    elif [[ -d "$source_dir/instructions" ]]; then
-        cp -R "$source_dir/instructions" "$package_dir/instructions"
-    fi
+    mkdir -p "$package_dir/instructions"
+    case "$client" in
+        chatgpt-web|claude-web)
+            cp "$common_dir/instructions/web/"*.md "$package_dir/instructions/"
+            ;;
+        codex|opencode)
+            cp "$common_dir/instructions/repository/INSTRUCTIONS.md" "$package_dir/instructions/AGENTS.md"
+            ;;
+        claude-code)
+            cp "$common_dir/instructions/repository/INSTRUCTIONS.md" "$package_dir/instructions/CLAUDE.md"
+            ;;
+        hermes)
+            cp "$common_dir/instructions/repository/INSTRUCTIONS.md" "$package_dir/instructions/SOUL.md"
+            ;;
+    esac
 
     if [[ -d "$source_dir/agents" ]]; then
         cp -R "$source_dir/agents" "$package_dir/agents"

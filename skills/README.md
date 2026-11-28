@@ -1,21 +1,8 @@
 # Project Memory client skills
 
-This repository's `skills/` directory is the **maintained source** for the portable Project Memory skill, shared technical references, and client-specific installation guidance and instructions. Its client folders are not self-contained standalone packages. This source layout does **not** change the Project Memory MCP server or configure any connection, credential, project, or binding.
+This directory maintains one portable `project-memory` skill and client-specific distribution metadata. Use the skill with a separately configured Project Memory MCP connection. Source client folders are not standalone skills.
 
-## Client coverage
-
-| Client | Source directory |
-| --- | --- |
-| ChatGPT Web | `clients/chatgpt-web/` |
-| Codex | `clients/codex/` |
-| Claude Web | `clients/claude-web/` |
-| Claude Code | `clients/claude-code/` |
-| Hermes Agent | `clients/hermes/` |
-| OpenCode | `clients/opencode/` |
-
-These are source files, not installed client integrations. The entrypoint behavior is portable across agents that can use the skill and MCP schemas; client-specific metadata and installation guidance remain separate. A working integration requires a separately configured MCP connection, correct context bindings, and verification of client permissions and network protection.
-
-## Maintained source structure
+## Source and distributions
 
 ```text
 skills/
@@ -24,77 +11,45 @@ skills/
 ├── common/
 │   ├── SKILL.md
 │   ├── assets/icon.svg
-│   ├── instructions/AGENTS.md
-│   └── references/
+│   ├── references/
+│   └── instructions/
+│       ├── repository/INSTRUCTIONS.md
+│       └── web/
+│           ├── GLOBAL-INSTRUCTIONS.md
+│           └── PROJECT-INSTRUCTIONS.md
 └── clients/
     ├── chatgpt-web/
-    │   ├── agents/openai.yaml
-    │   └── instructions/
     ├── codex/
-    │   ├── agents/openai.yaml
-    │   └── INSTALLATION.md
     ├── claude-web/
-    │   ├── INSTALLATION.md
-    │   └── instructions/
     ├── claude-code/
-    │   ├── INSTALLATION.md
-    │   └── instructions/CLAUDE.md
     ├── hermes/
-    │   ├── frontmatter.yaml
-    │   ├── INSTALLATION.md
-    │   └── instructions/HERMES.md
     └── opencode/
-        └── INSTALLATION.md
 ```
 
-### Shared skill and references
+Maintain the [skill](common/SKILL.md), eight technical references and instruction sections once under `common/`. Keep the shared description within 200 characters for broad client compatibility. The main skill text is identical across all clients; [Hermes metadata](clients/hermes/frontmatter.yaml) extends only the packaged frontmatter. Context selection follows the actual task environment, not the agent brand.
 
-Maintain the complete portable skill in [`common/SKILL.md`](common/SKILL.md), with its standard `name` and `description` frontmatter. Maintain each technical reference **once** in `common/references/`. These files specify the 15 public MCP operations, the `1.0` result envelope, exact context routing, lexical ripgrep search, Markdown file lifecycle, CAS updates, error handling, optional note structure, safety and Git-origin identity. The main text and description are identical in every distribution. Context selection depends on the task environment, not the agent brand.
+Run `bash skills/build-skills.sh` from the repository root to create `ProjectMemory-skill-<client>.zip` archives under the ignored `skills/dist/` directory, or obtain the appropriate archive from a release. Each contains one `project-memory/` folder with `SKILL.md`, local `references/`, mergeable instruction sections and any supported client metadata/assets. The GitHub workflow uses the same builder and attaches the archives to eligible tagged releases. Do not install a client source folder by itself.
 
-Client folders contain only client-specific metadata, installation guidance or instructions. Hermes' additional YAML fields are kept in [`clients/hermes/frontmatter.yaml`](clients/hermes/frontmatter.yaml) and inserted into its packaged frontmatter. Codex and OpenCode share [`common/instructions/AGENTS.md`](common/instructions/AGENTS.md), which is included in both packages as `instructions/AGENTS.md`.
+| Client | Packaged instruction sections | Installation guidance |
+| --- | --- | --- |
+| ChatGPT Web | `GLOBAL-INSTRUCTIONS.md`, `PROJECT-INSTRUCTIONS.md` | See below |
+| Codex | `AGENTS.md` | [Codex](clients/codex/INSTALLATION.md) |
+| Claude Web | `GLOBAL-INSTRUCTIONS.md`, `PROJECT-INSTRUCTIONS.md` | [Claude Web](clients/claude-web/INSTALLATION.md) |
+| Claude Code | `CLAUDE.md` | [Claude Code](clients/claude-code/INSTALLATION.md) |
+| Hermes Agent | `SOUL.md` | [Hermes](clients/hermes/INSTALLATION.md) |
+| OpenCode | `AGENTS.md` | [OpenCode](clients/opencode/INSTALLATION.md) |
 
-Run `bash skills/build-skills.sh` from the repository root to assemble standalone ZIPs under `skills/dist/`. The helper copies the common entrypoint and its local `references/` directory, adds the relevant client metadata and instructions, and checks the archives. The common entrypoint already uses package-local links, so no link rewriting is needed. Do not install a client source folder alone.
+The same skill can be used by other compatible agents with the appropriate discovery mechanism, local references and actual MCP tool schemas. Client-specific metadata is optional for agents that do not use it.
 
-The shared icon is available under `common/assets/icon.svg`; include it in clients that support it when packaging.
+## Merge the instruction sections
 
-For another compatible agent, install the standalone `project-memory` skill with its local `references/` directory using that agent's skill discovery mechanism. Use the agent's corresponding instruction file or settings; OpenAI-specific `agents/openai.yaml` is only relevant to agents that support it. Reusing a skill does not establish live compatibility: verify the actual MCP tool discovery, context selection and approval behavior in the target agent.
+**The supplied instructions are additions, not complete replacement files.** Copy the entire relevant section into the existing instruction field or active instruction file. Preserve existing user preferences, agent identity, repository rules, and permissions. If updating an earlier Project Memory section, replace only that section; do not append duplicate or conflicting versions. Do not copy a packaged instruction file over an existing configuration.
 
-## Client instructions and installation
+- **Web clients:** Use the [global section](common/instructions/web/GLOBAL-INSTRUCTIONS.md) in global instructions and the [project section](common/instructions/web/PROJECT-INSTRUCTIONS.md) in the intended project's instructions. Replace the example primary `Memory context ID` with the actual exact bound `chat:` or deliberately selected `git:` key; replace or remove the example associated Git IDs. These do not establish bindings or select an alternative context. For ChatGPT Web, upload the complete ChatGPT Web skill archive and configure the MCP connection separately.
+- **Repository-oriented clients:** Copy the [shared section](common/instructions/repository/INSTRUCTIONS.md) into the appropriate active `AGENTS.md` or `CLAUDE.md`. For Hermes, optionally append it to the existing global `SOUL.md` when Project Memory should be used across sessions. Keep project-specific guidance in the active project context file; do not create a new `HERMES.md` solely to enable the skill, as this could shadow existing rules.
 
-### ChatGPT Web
+## Scope and behavior
 
-Use the [common skill](common/SKILL.md), [`agents/openai.yaml`](clients/chatgpt-web/agents/openai.yaml), [global instructions](clients/chatgpt-web/instructions/GLOBAL-INSTRUCTIONS.md), and [project instructions](clients/chatgpt-web/instructions/PROJECT-INSTRUCTIONS.md). A standalone skill archive must include local copies of the references and any supported assets. Copy the entire global and project instruction files into the corresponding settings, preserving any existing unrelated instructions. Before using memory, replace the example primary `Memory context ID` with the exact registered, bound key (`chat:` or a deliberately chosen `git:` key), replace or remove the example associated Git IDs, and ensure the intended bindings exist. Listing a Git key does not establish a binding or replace the primary context.
+The skill describes exact context routing, proactive retrieval, selective durable notes, bounded lexical search, whole-file hash-CAS and explicit approval requirements. Conversation language is unrestricted; new or revised durable note prose should be English. See [SKILL.md](common/SKILL.md) for the workflow and reference links.
 
-### Codex
-
-Use the [common skill](common/SKILL.md), mergeable [shared `AGENTS.md` section](common/instructions/AGENTS.md), and [installation guidance](clients/codex/INSTALLATION.md). Select the exact repository from an unambiguous fetch `origin`; `local:` may be used only when there are no remotes and it is already explicitly configured and bound.
-
-### Claude Web
-
-Use the [common skill](common/SKILL.md), [account-wide instructions](clients/claude-web/instructions/GLOBAL-INSTRUCTIONS.md), [project instructions](clients/claude-web/instructions/PROJECT-INSTRUCTIONS.md), and [installation guidance](clients/claude-web/INSTALLATION.md). Copy the complete instruction files as for ChatGPT Web, replacing the example IDs before use. Claude's Skills and remote MCP connector are configured separately. A remote cloud connector must be effectively protected; no connection is set up by this source.
-
-### Claude Code
-
-Use the [common skill](common/SKILL.md), mergeable [`CLAUDE.md` section](clients/claude-code/instructions/CLAUDE.md), and [installation guidance](clients/claude-code/INSTALLATION.md). Git context derivation follows the same rules as other repository-oriented agents; the installation paths differ.
-
-### Hermes Agent
-
-Use the [common skill](common/SKILL.md), the optional mergeable [`HERMES.md` project instructions](clients/hermes/instructions/HERMES.md), and [installation notes](clients/hermes/INSTALLATION.md). Hermes uses the active repository's verified Git fetch `origin` for coding tasks, with tightly constrained explicit identities for other task contexts. Do not replace Hermes' global `SOUL.md` with project instructions. The source does not install or verify a Hermes-to-MCP connection. Check actual tool discovery, permissions, and network protection in the target environment.
-
-### OpenCode
-
-Use the [common skill](common/SKILL.md), mergeable [shared `AGENTS.md` section](common/instructions/AGENTS.md), and [OpenCode installation guidance](clients/opencode/INSTALLATION.md). OpenCode uses the same verified Git identity and memory behavior as other repository-oriented agents. The installation guide describes skill discovery paths and protected remote MCP configuration for both OpenCode V1 and V2. Verify the actual client's tools and permissions before use.
-
-## Universal behavior and boundaries
-
-- **No mandatory project methodology:** The skill never requires a planning document, an ADR system, fixed folders, frontmatter, note UUIDs, or a particular project structure. `note-conventions.md` suggests concise topic-oriented Markdown when users do not provide a preference.
-- **No conversation language restrictions:** Source instructions/manuals are in English, and clients are guided to write **new or revised durable Project Memory note prose in English**. Technical identifiers and relevant quotations retain their exact spelling. The user may speak any language.
-- **Memory handling:** Retrieve relevant context proactively. Save confirmed durable facts and explicitly labeled worthwhile hypotheses. Search before creating; perform full-file updates using the `content_hash` from a complete read as `expected_content_hash`. Do not reread automatically just before each update, but reread and reconcile after conflicts. Obtain explicit approval for deletion, project/context administration, bulk restructuring, and changes to established decisions. Respect real client permissions, including the destructive annotation on `update_memory`.
-- **Routing is not access control:** Exact case-sensitive `chat:`, `git:`, and `local:` selectors require existing explicit bindings. Never guess, case-fold, alias, auto-register, or implicitly switch contexts. Unknown contexts fail closed.
-- **Source-only status:** These files do not establish a live MCP connection. The service uses bounded lexical ripgrep search, **not** semantic search or reranking. Check real client permissions, context isolation, and protected network access before relying on an integration.
-
-## Repository source and distribution
-
-The `skills/` directory is the maintained source. The release packaging helper creates client-specific `ProjectMemory-skill-<client>.zip` archives in the ignored `skills/dist/` directory. Each ZIP contains a top-level `project-memory/` skill folder with its entrypoint, local references, client instruction files, and supported agent metadata/assets. The GitHub workflow runs the same helper during the build and attaches all six ZIPs alongside the server archives when creating an eligible tagged release. The generated ZIPs are distribution files, not connected or verified client installations.
-
-The source includes English documentation and instruction files, but users may customize their local instructions. It cannot enforce how users install, alter, or run their own agent configuration. No real account, live MCP or system privileges are implied.
+Deployment, network protection, credentials, connector configuration and explicit context bindings are the operator's responsibility. The skill does not establish or secure a connection, change permissions, or provision bindings. Never expose unauthenticated MCP to an untrusted network. Verify actual tool discovery, correct routing and permissions in the chosen client; packaged skills are not proof of live interoperability.

@@ -38,7 +38,7 @@ This is an **illustrative documented error shape**, not a recorded invocation. D
 | `INVALID_ENCODING` | Markdown must be valid UTF-8 text; investigate content. |
 | `STORAGE_UNAVAILABLE` | Server/storage problem; report without exposing infrastructure details. |
 | `INVALID_PATTERN` | Search pattern or glob invalid; simplify/correct it. |
-| `SCAN_LIMIT` | Scan budget reached; narrow folder/globs/depth. |
+| `SCAN_LIMIT` | Scan budget reached; narrow folder, exact file, depth, or pattern. Smaller output pages alone do not prevent a scan limit. |
 | `SEARCH_TIMEOUT` | Search deadline exceeded; narrow scope before retry. |
 | `SEARCH_UNAVAILABLE` | Required ripgrep executable unavailable; notify operator. |
 | `SEARCH_IO` | Search process communication error; not an empty result. |
@@ -55,6 +55,6 @@ Other failures may be transport, cancellation, client approval, authentication, 
 
 **Unbound/archived context:** Stop scoped memory operations in that context and continue the user's main task without memory if practical. Administrative read-only diagnostics (`resolve_context`, `list_projects`, `list_context_bindings`) may help an operator, but never authorize you to select a different project.
 
-**Search limit or failure:** Narrow the search and retry under the same context, or describe the limitation. For a genuinely successful empty search, try different wording, remove unnecessary filters, or use `list_memories` when further retrieval would be useful. Do not create duplicate notes based only on one narrowly worded query. `has_more` indicates paginated results; `limited_by_request` indicates a requested per-file hit cap. Neither a partial result nor a failed scan is exhaustive.
+**Search limit or failure:** Narrow the scan scope or pattern and retry under the same context, or describe the limitation. For response size alone, request fewer rows or a compact projection. See [Search](search.md). For a genuinely successful empty search, try different wording, remove unnecessary filters, or use `list_memories` when further retrieval would be useful. Do not create duplicate notes based only on one narrowly worded query. `has_more` indicates paginated results; `limited_by_request` indicates a requested per-file hit cap. Neither a partial result nor a failed scan is exhaustive.
 
 **Client approval prompts:** Respect them. A rejection or missing required permission is not a reason to retry through another provider or tool. The `update_memory` tool is annotated destructive; approval may be required even for ordinary CAS updates. The service's `delete_project` is a single destructive call with no built-in confirmation step, and client dialogs are not guaranteed.
