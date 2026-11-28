@@ -2,20 +2,21 @@
 
 ## Status and scope
 
-This directory contains Hermes Agent Skill source, not an installed or verified Hermes-to-MCP integration. The skill and MCP connection must be configured separately; validate tool discovery, permissions, and network protection in the target environment.
+This directory contains Hermes Agent-specific metadata, instructions and setup guidance, not an installed or verified Hermes-to-MCP integration. The skill and MCP connection must be configured separately; validate tool discovery, permissions, and network protection in the target environment.
 
-No credentials, endpoint configuration, live MCP connection, server changes, or Git modifications are included. The repository source uses links to `../../common/references/`; it must be assembled with local `references/` before a standalone install.
+No credentials, endpoint configuration, live MCP connection, server changes, or Git modifications are included. Run `bash skills/build-skills.sh` from the repository root or obtain `ProjectMemory-skill-hermes.zip` from a release for the complete skill.
 
 ## Repository source layout
 
-- [`SKILL.md`](SKILL.md): Portable skill entrypoint with Hermes-specific frontmatter.
+- [`skills/common/SKILL.md`](../../common/SKILL.md): portable skill entrypoint.
+- [`frontmatter.yaml`](frontmatter.yaml): Hermes-specific fields added to the shared YAML frontmatter at packaging time.
 - [`instructions/HERMES.md`](instructions/HERMES.md): optional **mergeable** project-context instructions; do not overwrite an existing `HERMES.md`, `.hermes.md`, `AGENTS.md`, or unrelated repository conventions.
 - [`../../common/references/`](../../common/references/): the eight centrally maintained cross-client MCP/notes/search/safety/Git references.
 - `skills/common/assets/icon.svg`: optional shared source asset; Hermes does not require OpenAI-style agent UI metadata.
 
 ## Installing the skill
 
-Hermes supports a local Skills directory at `~/.hermes/skills/` and project Skills at `<repo>/.hermes/skills/` or `<repo>/.agents/skills/`, subject to project trust/discovery settings. An installed `project-memory` directory should include `SKILL.md` and **local** `references/` files with rewritten links; copying this source `SKILL.md` alone will leave broken repository-relative references.
+Hermes supports a local Skills directory at `~/.hermes/skills/` and project Skills at `<repo>/.hermes/skills/` or `<repo>/.agents/skills/`, subject to project trust/discovery settings. An installed `project-memory` directory should include `SKILL.md` and **local** `references/` files. Extract the complete packaged skill so that references and Hermes metadata are present.
 
 Install a standalone copy without changing other Hermes skills. In a repository, use the supported project skill trust flow before expecting discovery. Be aware of same-name skill precedence and the behavior of external skill directories; avoid maintaining more than one active `project-memory` version inadvertently.
 

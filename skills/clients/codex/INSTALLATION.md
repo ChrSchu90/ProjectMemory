@@ -1,17 +1,17 @@
-# Project Memory Skill for Codex CLI
+# Project Memory Skill for Codex
 
 ## Status
 
-This directory contains Codex CLI Skill source. Shared technical references and the icon are maintained under `skills/common/`. It is not a packaged installation, and the source files do not configure or verify a working Codex-to-MCP connection.
+This directory contains Codex-specific installation guidance and metadata. The portable skill, repository instructions, technical references and icon are maintained under `skills/common/`. The source files do not configure or verify a working Codex-to-MCP connection.
 
 ## Source organization
 
-- `skills/clients/codex/SKILL.md`: Portable skill entrypoint with repository and explicit chat identity guidance.
+- [`skills/common/SKILL.md`](../../common/SKILL.md): portable skill entrypoint with repository and explicit chat identity guidance.
 - `skills/clients/codex/agents/openai.yaml`: client UI metadata.
-- `skills/clients/codex/instructions/AGENTS.md`: a **mergeable** Project Memory instruction section; do not overwrite existing project rules.
+- [`skills/common/instructions/AGENTS.md`](../../common/instructions/AGENTS.md): a **mergeable** Project Memory instruction section shared with OpenCode; do not overwrite existing project rules.
 - `skills/common/references/`: shared technical documentation. Coding-specific Git identity guidance is in `git-identity.md`.
 
-The relative links in the source entrypoint refer to `../../common/references/`. They work inside the repository source tree, **not** if only `SKILL.md` is copied to an installed skill location. For a self-contained installation, copy the referenced common files into `project-memory/references/` and rewrite the links to package-local `references/` paths.
+Run `bash skills/build-skills.sh` from the repository root, or obtain `ProjectMemory-skill-codex.zip` from a release. The packaged skill includes the common entrypoint and its local references, Codex metadata and the shared instructions as `instructions/AGENTS.md`.
 
 ## Install a complete Skill
 
@@ -24,7 +24,7 @@ A complete installation must include its entrypoint, client metadata, and the lo
 
 ## Integrate instructions
 
-Merge the complete agent-facing instructions from `skills/clients/codex/instructions/AGENTS.md` into the appropriate existing `AGENTS.md` scope while preserving higher-priority project, security, and Git instructions. The skill does **not** require English conversations; new and revised durable Project Memory note prose should be written in English.
+Merge the complete agent-facing instructions from `skills/common/instructions/AGENTS.md` (packaged as `instructions/AGENTS.md`) into the appropriate existing `AGENTS.md` scope while preserving higher-priority project, security, and Git instructions. The skill does **not** require English conversations; new and revised durable Project Memory note prose should be written in English.
 
 ## Configure routing independently
 

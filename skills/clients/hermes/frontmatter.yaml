@@ -1,0 +1,5 @@
+version: 1.0.0
+metadata:
+  hermes:
+    tags: [project-memory, mcp, knowledge, git, markdown]
+    category: productivity

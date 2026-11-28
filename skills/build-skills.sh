@@ -15,30 +15,55 @@ done
 
 mkdir -p "$temporary_dir/archives"
 
-clients=(chatgpt-web codex claude-web claude-code hermes)
+common_dir="$skills_dir/common"
+common_skill="$common_dir/SKILL.md"
+
+if [[ ! -f "$common_skill" ]]; then
+    echo "Missing common skill entrypoint: $common_skill" >&2
+    exit 1
+fi
+
+clients=(chatgpt-web codex claude-web claude-code hermes opencode)
 for client in "${clients[@]}"; do
     source_dir="$skills_dir/clients/$client"
     package_root="$temporary_dir/$client"
     package_dir="$package_root/project-memory"
     archive="ProjectMemory-skill-$client.zip"
 
-    if [[ ! -f "$source_dir/SKILL.md" ]]; then
-        echo "Missing skill entrypoint: $source_dir/SKILL.md" >&2
+    if [[ ! -d "$source_dir" ]]; then
+        echo "Missing client source: $source_dir" >&2
         exit 1
     fi
 
     mkdir -p "$package_dir"
-    cp -R "$skills_dir/common/references" "$package_dir/references"
-    sed 's#../../common/references/#references/#g' "$source_dir/SKILL.md" > "$package_dir/SKILL.md"
+    cp -R "$common_dir/references" "$package_dir/references"
+    cp "$common_skill" "$package_dir/SKILL.md"
 
-    if [[ -d "$source_dir/instructions" ]]; then
+    # Client-specific fields extend the shared YAML frontmatter, not its body.
+    if [[ -f "$source_dir/frontmatter.yaml" ]]; then
+        awk -v extra="$source_dir/frontmatter.yaml" '
+            NR == 1 && $0 != "---" { exit 1 }
+            $0 == "---" && ++delimiters == 2 {
+                while ((status = getline line < extra) > 0) print line
+                if (status < 0) exit 1
+                close(extra)
+            }
+            { print }
+            END { if (delimiters < 2) exit 1 }
+        ' "$common_skill" > "$package_dir/SKILL.md"
+    fi
+
+    if [[ "$client" == codex || "$client" == opencode ]]; then
+        mkdir -p "$package_dir/instructions"
+        cp "$common_dir/instructions/AGENTS.md" "$package_dir/instructions/AGENTS.md"
+    elif [[ -d "$source_dir/instructions" ]]; then
         cp -R "$source_dir/instructions" "$package_dir/instructions"
     fi
 
     if [[ -d "$source_dir/agents" ]]; then
         cp -R "$source_dir/agents" "$package_dir/agents"
         mkdir -p "$package_dir/assets"
-        cp "$skills_dir/common/assets/icon.svg" "$package_dir/assets/icon.svg"
+        cp "$common_dir/assets/icon.svg" "$package_dir/assets/icon.svg"
     fi
 
     if grep -Fq '../../common/' "$package_dir/SKILL.md"; then
