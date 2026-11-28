@@ -519,7 +519,7 @@ public sealed class MemoryFileStoreTests
             Assert.AreEqual(offset, page.ByteOffset);
             Assert.IsTrue(page.ReturnedBytes > 0 && page.ReturnedBytes <= budget);
             var bytes = Encoding.UTF8.GetBytes(page.Content);
-            Assert.AreEqual(page.ReturnedBytes, bytes.Length);
+            Assert.HasCount(page.ReturnedBytes, bytes);
             CollectionAssert.AreEqual(raw.AsSpan(offset, page.ReturnedBytes).ToArray(), bytes);
             assembled.Append(page.Content);
             var end = offset + page.ReturnedBytes;

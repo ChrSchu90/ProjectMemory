@@ -437,7 +437,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 break;
 
             Assert.AreEqual(offset, next.GetInt32());
-            Assert.IsTrue(offset < raw.Length);
+            Assert.IsLessThan(raw.Length, offset);
             page = await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = next.GetInt32(), max_bytes = budget });
         }
 
