@@ -1,4 +1,4 @@
-# ProjectMemory for Hermes Agent - Source and installation notes
+# Project Memory for Hermes Agent - Source and installation notes
 
 ## Status and scope
 
@@ -8,7 +8,7 @@ No credentials, endpoint configuration, live MCP connection, server changes, or 
 
 ## Repository source layout
 
-- [`SKILL.md`](SKILL.md): Hermes-specific activation, exact context selection, retrieval, persistence, and client safety behavior.
+- [`SKILL.md`](SKILL.md): Portable skill entrypoint with Hermes-specific frontmatter.
 - [`instructions/HERMES.md`](instructions/HERMES.md): optional **mergeable** project-context instructions; do not overwrite an existing `HERMES.md`, `.hermes.md`, `AGENTS.md`, or unrelated repository conventions.
 - [`../../common/references/`](../../common/references/): the eight centrally maintained cross-client MCP/notes/search/safety/Git references.
 - `skills/common/assets/icon.svg`: optional shared source asset; Hermes does not require OpenAI-style agent UI metadata.
@@ -21,11 +21,11 @@ Install a standalone copy without changing other Hermes skills. In a repository,
 
 Hermes has distinct configuration surfaces:
 
-- `~/.hermes/SOUL.md` defines **global identity/personality**. Do **not** replace it with this ProjectMemory project workflow.
-- A repository's `.hermes.md` or `HERMES.md` may hold **project-specific guidance**; merge the ProjectMemory template there only when useful. Preserve existing instructions and their precedence.
-- `~/.hermes/config.yaml` under `mcp_servers` configures MCP connections independently. ProjectMemory does not install or modify an endpoint automatically. Do not store real tokens in the skill or source repository.
+- `~/.hermes/SOUL.md` defines **global identity/personality**. Do **not** replace it with this Project Memory project workflow.
+- A repository's `.hermes.md` or `HERMES.md` may hold **project-specific guidance**; merge the complete Project Memory instructions there only when useful. Preserve existing instructions and their precedence.
+- `~/.hermes/config.yaml` under `mcp_servers` configures MCP connections independently. Project Memory does not install or modify an endpoint automatically. Do not store real tokens in the skill or source repository.
 
-The user may communicate in any language. New and revised ProjectMemory note prose should be in English, while identifiers/quotations are preserved. ProjectMemory's 15 tools include context-scoped exact-path Markdown operations and bounded ripgrep search; tool names may be prefixed by Hermes according to the configured MCP server name. Retrieve the actual exposed tool schemas rather than guessing a prefix.
+The user may communicate in any language. New and revised Project Memory note prose should be in English, while identifiers/quotations are preserved. Project Memory's 15 tools include context-scoped exact-path Markdown operations and bounded ripgrep search; tool names may be prefixed by Hermes according to the configured MCP server name. Retrieve the actual exposed tool schemas rather than guessing a prefix.
 
 ## Routing, approval, and acceptance
 

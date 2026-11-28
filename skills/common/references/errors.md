@@ -2,7 +2,7 @@
 
 ## Read the application result
 
-A tool can be delivered over MCP successfully while the **application** operation fails. Check the MCP `isError` flag and the structured or JSON-text envelope:
+A tool can be delivered over MCP successfully while the **application** operation fails. Check the MCP `isError` flag when exposed and the structured or JSON-text envelope:
 
 ```json
 {
@@ -16,7 +16,7 @@ A tool can be delivered over MCP successfully while the **application** operatio
 }
 ```
 
-This is an **illustrative documented error shape**, not a recorded invocation. Do not treat `data=null` as a successful empty result or invent additional tool fields.
+This is an **illustrative documented error shape**, not a recorded invocation. Do not treat `data=null` as a successful empty result or invent additional tool fields. Some clients wrap application failures in a connector exception with its own code. If the actual Project Memory response is identifiable inside the wrapper, use its `error.code` for recovery rather than assuming the outer code describes the application failure. Do not infer an inner code if the client hides it. If the structured and text representations disagree, treat the result as ambiguous.
 
 ## Fixed application codes from the current source
 
@@ -29,7 +29,7 @@ This is an **illustrative documented error shape**, not a recorded invocation. D
 | `PROJECT_BLOCKED` | Project deletion is pending; stop ordinary operations. |
 | `RECOVERY_REQUIRED` | Deletion recovery remains blocked; refer to operator. |
 | `INVALID_ARGUMENT` | Invalid or incompatible tool parameters; correct against the documented schema. |
-| `ALREADY_EXISTS` | Creation/name collision; read and reconcile instead of overwrite. |
+| `ALREADY_EXISTS` | Creation/name collision; inspect the exact target and reconcile instead of overwriting. |
 | `CONFLICT` | Current file hash or state differs; read current state and reconcile before safe retry. |
 | `INVALID_PATH` | Invalid exact project-relative Markdown path; correct deliberately. |
 | `UNSAFE_PATH` | Unsafe storage entry or path; stop and escalate, do not bypass validation. |
@@ -53,8 +53,8 @@ Other failures may be transport, cancellation, client approval, authentication, 
 
 **Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/delete failed. Inspect the exact target via `read_memory` or appropriate inventory when possible and verify the current state. Do not blindly repeat a mutation or claim it succeeded.
 
-**Unbound/archived context:** Stop memory operations in that context and continue the user's main task without memory if practical. Administrative read-only diagnostics (`resolve_context`, `list_projects`, `list_context_bindings`) may help an operator, but never authorize you to select a different project.
+**Unbound/archived context:** Stop scoped memory operations in that context and continue the user's main task without memory if practical. Administrative read-only diagnostics (`resolve_context`, `list_projects`, `list_context_bindings`) may help an operator, but never authorize you to select a different project.
 
-**Search limit or failure:** Narrow the search and retry under the same context, or describe the limitation. `has_more` indicates paginated results; `limited_by_request` indicates a requested per-file hit cap. Neither a partial result nor a failed scan is exhaustive.
+**Search limit or failure:** Narrow the search and retry under the same context, or describe the limitation. For a genuinely successful empty search, try different wording, remove unnecessary filters, or use `list_memories` when further retrieval would be useful. Do not create duplicate notes based only on one narrowly worded query. `has_more` indicates paginated results; `limited_by_request` indicates a requested per-file hit cap. Neither a partial result nor a failed scan is exhaustive.
 
-**Client approval prompts:** Respect them. The `update_memory` tool is annotated destructive; approval may be required even for ordinary CAS updates. The service's `delete_project` is a single destructive call with no built-in confirmation step, and client dialogs are not guaranteed.
+**Client approval prompts:** Respect them. A rejection or missing required permission is not a reason to retry through another provider or tool. The `update_memory` tool is annotated destructive; approval may be required even for ordinary CAS updates. The service's `delete_project` is a single destructive call with no built-in confirmation step, and client dialogs are not guaranteed.

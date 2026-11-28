@@ -12,13 +12,13 @@ The suffix contains 1-255 visible ASCII characters. Preserve the **entire** supp
 
 A registered binding maps one exact context key to one server-issued internal project UUID. Multiple different keys can explicitly bind to the **same** project UUID; this is a many-to-one configuration, not a way to infer or create aliases. Project UUIDs identify administration targets, whereas note identity is an exact project-relative Markdown path.
 
-## Web chat clients: choose an explicitly configured context
+## Explicit project or chat context
 
-1. Read the exact configured project memory context ID from the active client/project instructions (for ChatGPT Web, the **Memory context ID** in ChatGPT Project Instructions).
+1. Read the exact primary **Memory context ID** from the active project instructions. When the active instructions require a primary key, do not switch to Git derivation if that key is missing. For a non-repository session without such project instructions, use a `chat:` key only when deliberately and unambiguously assigned to the task by the user or active configuration.
 2. Use it for `list_memories`, `search_memories`, `read_memory`, `create_memory`, `update_memory`, and `delete_memory` throughout that task.
 3. Normally use a pre-registered, bound `chat:` identity. An explicitly selected and bound `git:` identity is also allowed when the active instructions deliberately designate that exact key.
-4. Do **not** derive a web-client context from a visible project title, subject of conversation, saved assistant preference, document title, or a Git identity merely listed as an associated repository.
-5. If the identity is missing, still a template placeholder, invalid, ambiguous, or unbound, stop **ProjectMemory operations**. Continue the user's main task without memory if feasible and explain that the binding must be set up by an authorized operator.
+4. Do **not** derive a chat context from a visible project title, subject of conversation, saved assistant preference, document title, attached repository, or a Git identity merely listed as an associated repository.
+5. If the identity is missing, still a template placeholder, invalid, ambiguous, or unbound, stop affected **scoped memory operations**. Continue the user's main task without memory if feasible and explain that the binding must be set up by an authorized operator.
 
 **Illustrative template values only, not registered or bound identities:**
 
@@ -35,17 +35,17 @@ Use `resolve_context(context_id)` for read-only routing diagnostics when the too
 
 ## Repository-oriented coding clients
 
-These are **coding-client derivation rules**, not an implicit fallback for a web chat context:
+These rules apply when acting on an actual Git checkout as a repository-oriented agent, not as an implicit fallback from a configured chat context:
 
 - Identify the actual working repository and inspect its **fetch** `origin` remote. Require an unambiguous remote identity; do not take a remote for a different workspace repository.
-- Canonicalize the Git URL carefully: lowercase the DNS hostname only; preserve the case of the repository path. Any canonical identity must match a binding explicitly registered by the operator.
+- Follow [Git identity](git-identity.md) for safe derivation: lowercase the DNS hostname only; preserve the case of the repository path. The resulting exact identity must match an explicitly registered binding.
 - Do not derive identity from a folder name, display name, push-only remote, remembered mapping, or assumed Git provider convention.
 - Use `local:` only when **no Git remotes exist**, the operator has explicitly provided the local key, and that key is registered and bound. A missing or ambiguous `origin` in a repository that has remotes is not permission for a `local:` fallback.
 
-Do not apply Git URL canonicalization to an **already provided** `context_id`; the server treats it as an opaque exact key.
+Do not apply Git URL canonicalization to an **already provided** `context_id`; the server treats it as an opaque exact key. For multi-repository work, keep paths, hashes and results associated with their original context. Re-evaluate identity on repository or project changes. If a binding is known or suspected to have changed during a task, re-resolve the target and obtain current content before writing; file CAS alone does not pin a project UUID.
 
 ## Trust and failures
 
-`context_id` is **routing metadata only**, not proof of caller identity, project entitlement, or authorization. The approved architecture assumes protected access to a trusted personal deployment; application-level per-user or per-project permission checks are not provided by a context string.
+`context_id` is **routing metadata only**, not proof of caller identity, project entitlement, or authorization. The service assumes protected access to a trusted personal deployment; application-level per-user or per-project permission checks are not provided by a context string.
 
-An archived project rejects ordinary memory operations. Errors such as `INVALID_CONTEXT`, `CONTEXT_UNBOUND`, `PROJECT_ARCHIVED`, `PROJECT_BLOCKED`, and `PROJECT_NOT_FOUND` are not permissions to probe other IDs. Do not auto-create projects, bind contexts, unbind an existing context, or move it to another project.
+An archived project rejects ordinary memory operations. Errors such as `INVALID_CONTEXT`, `CONTEXT_UNBOUND`, `PROJECT_ARCHIVED`, `PROJECT_BLOCKED`, and `PROJECT_NOT_FOUND` are not permissions to probe other IDs. Do not auto-create projects, bind contexts, unbind an existing context, or move it to another project. Explicit project/context administration is separate from scoped memory access: read-only diagnostics can be used when relevant, and mutations require target-specific approval. A missing active memory context does not prevent an independently authorized administrative request.

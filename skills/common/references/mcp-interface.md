@@ -1,4 +1,4 @@
-# Current ProjectMemory MCP interface (contract 1.0)
+# Current Project Memory MCP interface (contract 1.0)
 
 ## Contents
 
@@ -21,9 +21,9 @@ The current .NET service exposes **exactly 15 public MCP tools**: 6 memory tools
 }
 ```
 
-The object above illustrates the **shape**, not a recorded invocation. On failure `ok` is `false`, `data` is `null`, and `error` contains `code` and a safe `message`. The MCP `isError` flag is set for application failures. Check both the MCP result and `ok`; successful transport alone does not establish a successful operation. Prefer structured content, use the JSON text fallback only if necessary, and never fabricate missing fields.
+The object above illustrates the **shape**, not a recorded invocation. On failure `ok` is `false`, `data` is `null`, and `error` contains `code` and a safe `message`. The MCP `isError` flag is set for application failures. Check both the MCP result (including `isError` when the client exposes it) and `ok`; successful transport alone does not establish a successful operation. Prefer structured content, use the equivalent JSON text fallback only if necessary, and never fabricate missing fields. See [Errors](errors.md) for client-wrapped failures and ambiguous outcomes.
 
-Input objects are closed; do not send unknown fields, legacy parameters, or raw CLI flags. Tool discovery in a connected client is authoritative at runtime, and client availability is not established by static packaging.
+Input objects are closed; do not send unknown fields, legacy parameters, or raw CLI flags. Tool discovery in a connected client is authoritative at runtime. Identify the configured Project Memory connection and match the operation to its actual exposed tool name and input schema. Namespaces, display names and prefixes may differ across agents; do not hardcode a prefix or use a same-named tool from another server. Use the arguments as specified by that client schema. If a required operation or compatible schema is unavailable, explain the limitation rather than inventing an invocation.
 
 ## Six project-scoped memory tools
 
@@ -40,7 +40,7 @@ All six require the same exact, already bound `context_id` for the active projec
 
 `path` is an exact project-relative, forward-slash-separated `.md` path, not a UUID, title, permalink, host path, or absolute project root. File paths have at most 16 components and 1,024 UTF-8 bytes overall; individual components have additional restrictions. Markdown content is at most 1,048,576 UTF-8 bytes. The expected hash is the complete raw file's SHA-256 digest, exactly 64 hexadecimal digits; use the returned hash rather than re-encoding or hashing a trimmed excerpt.
 
-For `list_memories`, handle the `has_more` flag by following pages as needed. A line-range `read_memory` returns the full-file hash but **not** the complete file content; do not attempt a full-file update using just a partial read.
+For `list_memories`, handle the `has_more` flag by following pages as needed. A line-range `read_memory` returns the full-file hash but may omit content; a client can also truncate a full response. Do not attempt a full-file update unless you have the entire content corresponding to the hash. Prefer the default full-file read for updates (omit both range options); if collecting consecutive ranges is necessary, establish completeness and require the same full-file hash across every range.
 
 ## Nine administrative tools
 
@@ -77,12 +77,12 @@ The code declares these exact snake_case success field groups:
 - `bind_context`: `data.context_id`, `project_id`, `changed`.
 - `unbind_context`: `data.context_id`, `changed`.
 
-These are static source-derived shapes, **not** evidence of client execution. The search output contains only the selected projection and uses project-relative paths; no server-side note title, frontmatter schema, graph metadata, or semantic score is available.
+The search output contains only the selected projection and uses project-relative paths; no server-side note title, frontmatter schema, graph metadata, or semantic score is available.
 
 ## Use restrictions
 
-- Scope every memory operation with the **exact** active bound `context_id` determined by the calling client's documented selection rules; do not silently switch between contexts.
+- Scope every memory operation with the **exact** active bound `context_id` determined by the active task environment; do not silently switch between contexts.
 - `resolve_context` is diagnostic, not a substitute for trust in the current instructions or a permission grant.
 - Do not provision a project or binding from a missing context without a separately authorized administrative request.
 - Do not assume a client's separate native memory feature is disabled or confuse it with this MCP service.
-- No legacy Basic Memory operations, section-edit or move tools, title selectors, legacy checksum inputs, unrestricted file paths, semantic retrieval, or raw ripgrep commands exist in this public interface.
+- Do not invent section-edit or move tools, title selectors, alternative checksum inputs, unrestricted file paths, semantic retrieval, or raw ripgrep commands.

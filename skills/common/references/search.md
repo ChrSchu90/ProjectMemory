@@ -1,4 +1,4 @@
-# Searching ProjectMemory
+# Searching Project Memory
 
 ## Contents
 
@@ -9,9 +9,9 @@
 
 ## Search strategy
 
-`search_memories` performs **project-scoped lexical full-text search** over eligible ordinary Markdown files. It is implemented by a bounded read-only `/usr/bin/rg` subprocess using an internal ripgrep JSONL stream. It does **not** provide embeddings, semantic search, reranking, a note graph, an index service, or an arbitrary command shell.
+`search_memories` performs **project-scoped lexical full-text search** over eligible ordinary Markdown files. It is implemented by a bounded read-only ripgrep (`rg`) subprocess resolved through the server's `PATH`, using an internal JSONL stream. The server requires ripgrep 15.2.0 or later with PCRE2 support. It does **not** provide embeddings, semantic search, reranking, a note graph, an index service, or an arbitrary command shell.
 
-Start simply with `context_id` and a meaningful `query`; the defaults use **case-insensitive literal** matching and a `lines` view. Search for alternate English wording, identifiers, acronyms, and relevant synonyms; translate natural-language search terms as appropriate without changing the user's communication language. If needed, use a filename inventory via `list_memories` to locate specific topic notes. Read authoritative matches through `read_memory` rather than treating clipped excerpts as complete documents.
+Start simply with `context_id` and a meaningful `query`; the defaults use **case-insensitive literal** matching and a `lines` view. Search for alternate English wording, identifiers, acronyms, and relevant synonyms; translate natural-language search terms as appropriate without changing the user's communication language. If needed, use a filename inventory via `list_memories` to locate specific topic notes. When a query returns too many matches, request `output.view: files` to identify candidate notes once per path, then read only relevant ones. Use `counts` for quantitative questions, not as a relevance score. When a query returns no matches, try useful alternative terms or a broader eligible scope before concluding no relevant note exists. Read authoritative matches through `read_memory` rather than treating clipped excerpts as complete documents.
 
 ## Inputs and option groups
 
@@ -25,7 +25,7 @@ Start simply with `context_id` and a meaningful `query`; the defaults use **case
 }
 ```
 
-**Illustrative input only:** `chat:MyProject` is an unbound example, not an asserted working connection. Do not submit a placeholder as an actual context.
+**Illustrative input only:** `chat:MyProject` is an unbound example, not an asserted working connection. Do not submit a placeholder as an actual context. The basic call needs only `context_id` and `query`; omit optional groups unless they help. For a topic with multiple names, set `match.alternatives` to additional terms (OR, not AND). For example, a query of `authentication` with `alternatives: ["bearer token", "access control"]` and `output.view: files` finds candidate note paths without returning every matching line.
 
 Top-level fields:
 
@@ -81,10 +81,10 @@ All three views share `data.view`, `offset`, `limit`, `has_more`, and `limited_b
 - **`files`**: `data.files` contains matching project-relative path strings, sorted for pagination.
 - **`counts`**: `data.counts` contains `{path, records, occurrences}`. `records` counts matching records; `occurrences` counts individual submatches, which may differ. If `max_hits_per_file` is set, counts reflect the retained records, not all possible hits.
 
-`has_more` means there are additional **eligible projected rows** beyond this page. `limited_by_request` means the per-file record cap discarded matches; a page with `has_more=false` is **not** necessarily exhaustive if this flag is true. Paging queries are live and are not immutable snapshots: concurrent authorized writes may change results between pages. Combine pages only with that limitation in mind.
+`has_more` means there are additional **eligible projected rows** beyond this page. `limited_by_request` means the per-file record cap discarded matches; a page with `has_more=false` is **not** necessarily exhaustive if this flag is true. Paging queries are live and are not immutable snapshots: concurrent authorized writes may change results between pages. When more rows are needed, advance `offset` by the number of rows actually returned for the same query and options; avoid silently combining changed queries or treating pages as a stable snapshot.
 
 ## Limits, errors, and completeness
 
-Search is bounded by project scope, exact path validation, Markdown-only selection, file-size and scan budgets, a ten-second deadline (including search admission), and four concurrent search slots. The source currently limits full scan traversal to 4,096 inspected directory entries, a five-second directory scan budget, and 16 MiB of eligible file bytes. Individual Markdown files exceeding 1 MiB or containing invalid UTF-8/NUL bytes are not searchable. Excerpts and context lines may be clipped; always use `read_memory` for complete content.
+Search is bounded by project scope, exact path validation, Markdown-only selection, file-size and scan budgets, a ten-second deadline (including search admission), and four concurrent search slots. The source currently limits full scan traversal to 4,096 inspected directory entries, a five-second directory scan budget, and 16 MiB of eligible file bytes. Individual Markdown files exceeding 1 MiB or containing invalid UTF-8/NUL bytes are not searchable. Therefore even a successful empty result only describes eligible files within the requested scope. Excerpts and context lines may be clipped; always use `read_memory` for complete content.
 
 `INVALID_ARGUMENT`, `INVALID_PATTERN`, `SCAN_LIMIT`, `SEARCH_TIMEOUT`, `SEARCH_UNAVAILABLE`, `SEARCH_IO`, `SEARCH_PROTOCOL`, and `SEARCH_FAILED` are tool failures, **not** proof of an empty search result. Narrow folder/depth/globs, simplify syntax, or retry only when appropriate. Never imply an incomplete scan or a capped result is exhaustive. Read-only search cannot change any Markdown file or create a binding.

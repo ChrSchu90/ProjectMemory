@@ -1,15 +1,15 @@
-# ProjectMemory for Claude Web - Source and setup guidance
+# Project Memory for Claude Web - Source and setup guidance
 
 ## Status and scope
 
-This directory contains Claude Web Skill source, not an installed skill or connected MCP connector. Shared references live in `skills/common/references/`; a standalone `project-memory/` skill must contain local copies under `references/`. No installable archive is provided here.
+This directory contains Claude Web Skill source, not an installed skill or connected MCP connector. Shared references live in `skills/common/references/`; a standalone `project-memory/` skill must contain local copies under `references/`. Use `skills/build-skills.sh` from the repository root to assemble standalone packages.
 
 These files do not establish a live Claude Web-to-MCP connection. Configure the skill and remote connector separately, then verify tool discovery, permissions, context isolation, and protected access before use.
 
-## User-facing templates
+## Agent instructions
 
-- [`instructions/GLOBAL-INSTRUCTIONS.md`](instructions/GLOBAL-INSTRUCTIONS.md): merge with the account-wide Claude instructions under **Settings > Your Claude > Instructions**, if available. Do not erase existing personalization.
-- [`instructions/PROJECT-INSTRUCTIONS.md`](instructions/PROJECT-INSTRUCTIONS.md): replace the illustrative IDs and apply the text under **Project instructions** in the appropriate Claude Project.
+- [`instructions/GLOBAL-INSTRUCTIONS.md`](instructions/GLOBAL-INSTRUCTIONS.md): copy the entire file into the account-wide Claude instructions under **Settings > Your Claude > Instructions**, if available. Do not erase existing personalization.
+- [`instructions/PROJECT-INSTRUCTIONS.md`](instructions/PROJECT-INSTRUCTIONS.md): replace the example primary and associated context IDs (remove unused associated IDs), then copy the entire file under **Project instructions** in the appropriate Claude Project. The files contain only agent-facing instructions; no text needs to be omitted.
 - `SKILL.md`: Claude Web skill entrypoint. The complete distributable skill must also contain the shared technical references and any supported assets.
 
 ## Installation approach
@@ -20,7 +20,7 @@ These files do not establish a live Claude Web-to-MCP connection. Configure the 
 4. Have an authorized operator explicitly register and bind the exact primary `chat:` (or deliberately chosen bound `git:`) context. Associated Git IDs are informational: they do not replace the primary ID or create bindings.
 5. Verify actual connector discovery, permission prompts, search results, context isolation, and negative-access behavior in the configured client. **These source files do not perform those tests.**
 
-## ProjectMemory conventions
+## Project Memory conventions
 
 Conversation language is unrestricted. Persist **new or revised durable notes in English**. The skill promotes selective proactive retrieval and careful hash-CAS updates, with explicit user authorization for deletion, administration, bulk reorganization, and changes to established decisions. A `context_id` is a routing selector, not authorization.
 

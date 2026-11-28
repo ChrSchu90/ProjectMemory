@@ -6,7 +6,7 @@ These are **suggestions** for cases where the user has not supplied a preferred 
 
 Write all **new and revised persistent memory prose in English** irrespective of the conversation language. Use concise, unambiguous titles and headings. Keep code, exact identifiers, repository names and paths, commands, APIs, original error text, and relevant literal quotations unchanged. Do not silently translate entire historical collections; adapt only material being intentionally revised.
 
-Memory text being in English is an agent documentation convention that may simplify later English-oriented retrieval or reranking experiments. ProjectMemory currently exposes **lexical search only**; no ranking or language enforcement feature is implied.
+English prose keeps keyword retrieval consistent across agents using different conversation languages. Project Memory exposes **lexical search**; English is a note-writing convention, not a server-enforced language rule.
 
 ## One coherent topic per note
 
@@ -32,7 +32,7 @@ The memory service routes every operation using an exact bound context ID.
 Explicit routing prevents accidental cross-project selection.
 
 ## Open Questions
-- Verify the integration's live behavior in each approved client.
+- Confirm how routing errors are presented by the installed agent.
 
 ## Related Notes
 - [Memory Operations](../operations/memory-operations.md)
@@ -50,4 +50,4 @@ This example is **not** a predefined required project structure, confirmed live-
 
 ## No mandatory workflow
 
-A user's project might have no formal planning documents, ADRs, fixed folders, or decision records. Do not impose any of those. The ProjectMemory skill guides **safe storage and retrieval**, not how the user should plan their work.
+A user's project might have no formal planning documents, ADRs, fixed folders, or decision records. Do not impose any of those. The Project Memory skill guides **safe storage and retrieval**, not how the user should plan their work.
