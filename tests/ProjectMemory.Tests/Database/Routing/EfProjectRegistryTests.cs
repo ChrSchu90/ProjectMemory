@@ -622,7 +622,7 @@ public sealed class EfProjectRegistryTests
         Assert.AreEqual(1, results.Count(result => result.Changed));
         Assert.AreEqual(1, results.Count(result => result.Error == RegistryError.AlreadyExists));
         var persisted = await fixture.Registry.ListProjectsPageAsync(0, 10);
-        Assert.AreEqual(2, persisted.Count);
+        Assert.HasCount(2, persisted);
         Assert.AreEqual(1, persisted.Count(project => project.MemoryProjectName == "shared"));
         Assert.AreEqual(1, persisted.Count(project => project == a || project == b));
     }
