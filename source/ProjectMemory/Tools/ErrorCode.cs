@@ -174,5 +174,47 @@ internal enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("SCAN_LIMIT")]
     [Description("Scan limit reached. Narrow the selection or adjust the search options.")]
-    ScanLimit
+    ScanLimit,
+
+    /// <summary>
+    /// The patch is not applicable or exceeds the allowed operation scope.
+    /// </summary>
+    [JsonStringEnumMemberName("INVALID_PATCH")]
+    [Description("Patch is invalid, not applicable or not a single-file text modification.")]
+    InvalidPatch,
+
+    /// <summary>
+    /// The patch exhausted its overall time budget.
+    /// </summary>
+    [JsonStringEnumMemberName("PATCH_TIMEOUT")]
+    [Description("Patch exceeded its deadline.")]
+    PatchTimeout,
+
+    /// <summary>
+    /// The patch exceeded a bounded resource budget.
+    /// </summary>
+    [JsonStringEnumMemberName("PATCH_LIMIT")]
+    [Description("Patch resource limit reached.")]
+    PatchLimit,
+
+    /// <summary>
+    /// Git could not complete an admitted patch operation.
+    /// </summary>
+    [JsonStringEnumMemberName("PATCH_FAILED")]
+    [Description("Patch could not complete.")]
+    PatchFailed,
+
+    /// <summary>
+    /// The required Git executable cannot be used.
+    /// </summary>
+    [JsonStringEnumMemberName("PATCH_UNAVAILABLE")]
+    [Description("The patch executable is unavailable.")]
+    PatchUnavailable,
+
+    /// <summary>
+    /// Removing the binding would leave no active context for its project.
+    /// </summary>
+    [JsonStringEnumMemberName("LAST_BINDING")]
+    [Description("The last active context binding cannot be removed. Bind another context first or delete the project.")]
+    LastBinding
 }

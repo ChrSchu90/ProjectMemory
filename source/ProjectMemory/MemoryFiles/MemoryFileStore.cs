@@ -116,61 +116,78 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         if (content.Contains('\0'))
             throw new MemoryFileException(ErrorCode.InvalidContent);
         token.ThrowIfCancellationRequested();
-        var bytes = Utf8.GetBytes(content);
-        var file = MemoryPath(id, path, create: expected is null);
-        if (expected is null)
-        {
-            if (FilePresent(file))
-                throw new MemoryFileException(ErrorCode.AlreadyExists);
-        }
-        else
-        {
-            RequireHash(file, expected);
-        }
+        return Publish(id, path, Utf8.GetBytes(content), expected, skipUnchanged: false, token);
+    }
 
-        var result = new MemoryChangeResult(id, path, Hash(bytes));
-        var temporary = Path.Combine(Path.GetDirectoryName(file)!, ".pm-" + Guid.NewGuid().ToString("N"));
-        var settings = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows())
-        {
-            settings.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
+    /// <summary>
+    /// Reads and validates the exact source bytes for a patch under exclusive project admission.
+    /// </summary>
+    /// <param name="id">The revalidated project UUID.</param>
+    /// <param name="path">The exact memory path.</param>
+    /// <param name="expected">The required whole-file SHA-256.</param>
+    /// <param name="token">Cancellation before file access.</param>
+    /// <returns>A private, bounded copy of the original bytes.</returns>
+    internal byte[] ReadForPatch(Guid id, string path, string expected, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var bytes = RequireHash(MemoryPath(id, path, create: false), expected);
+        ValidateReplacementBytes(bytes);
+        token.ThrowIfCancellationRequested();
+        return bytes;
+    }
 
-        // Only a successful CreateNew grants ownership of the temporary name.
-        var stream = new FileStream(temporary, settings);
-        var published = false;
-        try
-        {
-            using (stream)
-            {
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
+    /// <summary>
+    /// Publishes valid patched bytes using the same CAS and atomic replacement as a full update.
+    /// </summary>
+    /// <param name="id">The revalidated project UUID.</param>
+    /// <param name="path">The exact memory path.</param>
+    /// <param name="bytes">The validated workspace result owned by the operation.</param>
+    /// <param name="expected">The original whole-file SHA-256.</param>
+    /// <param name="token">Cancellation before publication.</param>
+    /// <returns>The resulting path and raw hash, including for an unchanged result.</returns>
+    internal MemoryChangeResult WritePatched(Guid id, string path, byte[] bytes, string expected, CancellationToken token)
+    {
+        ValidateReplacementBytes(bytes);
+        token.ThrowIfCancellationRequested();
+        return Publish(id, path, bytes, expected, skipUnchanged: true, token);
+    }
 
-            checkpoint?.Invoke(LifecycleCheckpoint.Staged);
-            token.ThrowIfCancellationRequested();
-            // The exclusive project lease protects the create check and hash CAS.
-            // Windows needs replacement semantics for existing files held by delete-sharing readers.
-            // Both paths share a parent; Linux retains the existing rename publication.
-            if (OperatingSystem.IsWindows() && expected is not null)
-            {
-                File.Replace(temporary, file, null);
-            }
-            else
-            {
-                File.Move(temporary, file, overwrite: true);
-            }
-            published = true;
-            checkpoint?.Invoke(LifecycleCheckpoint.Published);
+    /// <summary>
+    /// Resolves the reserved, non-project workspace root using the managed storage boundary.
+    /// </summary>
+    /// <returns>The absolute path of the private workspace root.</returns>
+    internal string PatchRoot() => DirectoryAt(DataRoot(), ".patch-workspaces", create: true);
+
+    /// <summary>
+    /// Moves one existing readable note without replacing another file or changing its bytes.
+    /// </summary>
+    /// <param name="id">The revalidated active project UUID.</param>
+    /// <param name="path">The exact source memory path.</param>
+    /// <param name="newPath">The exact destination memory path in the same project.</param>
+    /// <param name="expected">The source note's required whole-file SHA-256.</param>
+    /// <param name="token">Cancellation before the move.</param>
+    /// <returns>The destination address and unchanged raw hash.</returns>
+    internal MemoryChangeResult Move(Guid id, string path, string newPath, string expected, CancellationToken token)
+    {
+        if (!ValidPath(path) || !ValidPath(newPath))
+            throw new MemoryFileException(ErrorCode.InvalidPath);
+        token.ThrowIfCancellationRequested();
+        var source = MemoryPath(id, path, create: false);
+        var bytes = RequireHash(source, expected);
+        // Unlike replacement, a move preserves even legacy NUL-containing readable notes.
+        RequireValidUtf8(bytes);
+        var result = new MemoryChangeResult(id, newPath, expected.ToLowerInvariant());
+        token.ThrowIfCancellationRequested();
+        if (path == newPath)
             return result;
-        }
-        finally
-        {
-            if (!published)
-            {
-                File.Delete(temporary);
-            }
-        }
+        var destination = MemoryPath(id, newPath, create: true);
+        if (FilePresent(destination))
+            throw new MemoryFileException(ErrorCode.AlreadyExists);
+        token.ThrowIfCancellationRequested();
+        // Exclusive project admission protects the source CAS and destination check.
+        // Preserve the filesystem's move semantics without a copy/delete workflow in the application.
+        File.Move(source, destination, overwrite: false);
+        return result;
     }
 
     /// <summary>
@@ -400,6 +417,76 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
 
     #region Private Methods
 
+    private MemoryChangeResult Publish(Guid id, string path, byte[] bytes, string? expected, bool skipUnchanged, CancellationToken token)
+    {
+        var file = MemoryPath(id, path, create: expected is null);
+        if (expected is null)
+        {
+            if (FilePresent(file))
+                throw new MemoryFileException(ErrorCode.AlreadyExists);
+        }
+        else
+        {
+            var current = RequireHash(file, expected);
+            token.ThrowIfCancellationRequested();
+            if (skipUnchanged && current.AsSpan().SequenceEqual(bytes))
+                return new MemoryChangeResult(id, path, Hash(bytes));
+        }
+
+        var result = new MemoryChangeResult(id, path, Hash(bytes));
+        var temporary = Path.Combine(Path.GetDirectoryName(file)!, ".pm-" + Guid.NewGuid().ToString("N"));
+        var settings = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            settings.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        // Only a successful CreateNew grants ownership of the temporary name.
+        var stream = new FileStream(temporary, settings);
+        var published = false;
+        try
+        {
+            using (stream)
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+
+            checkpoint?.Invoke(LifecycleCheckpoint.Staged);
+            token.ThrowIfCancellationRequested();
+            // The exclusive project lease protects the create check and hash CAS.
+            // Windows needs replacement semantics for existing files held by delete-sharing readers.
+            // Both paths share a parent; Linux retains the existing rename publication.
+            if (OperatingSystem.IsWindows() && expected is not null)
+            {
+                File.Replace(temporary, file, null);
+            }
+            else
+            {
+                File.Move(temporary, file, overwrite: true);
+            }
+            published = true;
+            checkpoint?.Invoke(LifecycleCheckpoint.Published);
+            return result;
+        }
+        finally
+        {
+            if (!published)
+            {
+                File.Delete(temporary);
+            }
+        }
+    }
+
+    private static void ValidateReplacementBytes(byte[] bytes)
+    {
+        if (bytes.Length > MaximumBytes)
+            throw new MemoryFileException(ErrorCode.ContentTooLarge);
+        RequireValidUtf8(bytes);
+        if (bytes.AsSpan().Contains((byte)0))
+            throw new MemoryFileException(ErrorCode.InvalidContent);
+    }
+
     private static bool ValidRelativePath(string path, int maximumComponents)
     {
         if (path.Length is 0 or > 1024)
@@ -561,12 +648,14 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         return bytes;
     }
 
-    private static void RequireHash(string file, string expected)
+    private static byte[] RequireHash(string file, string expected)
     {
         RequireFile(file);
         using var stream = OpenRead(file);
-        if (!string.Equals(Hash(ReadBytes(stream)), expected, StringComparison.OrdinalIgnoreCase))
+        var bytes = ReadBytes(stream);
+        if (!string.Equals(Hash(bytes), expected, StringComparison.OrdinalIgnoreCase))
             throw new MemoryFileException(ErrorCode.Conflict);
+        return bytes;
     }
 
     private static void RequireValidUtf8(byte[] bytes)

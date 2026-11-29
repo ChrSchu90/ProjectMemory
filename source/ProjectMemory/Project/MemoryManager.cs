@@ -62,10 +62,21 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     /// <param name="token">Cancellation during routing, admission or mutation.</param>
     /// <returns>The versioned mutation result or a closed validation or routing error.</returns>
     internal Task<AdministrationResponse<T>> RunWriteAsync<T>(string context, string expectedProjectId, Func<Guid, T> operation, CancellationToken token) where T : class
+        => RunWriteOperationAsync(context, expectedProjectId, id => Task.FromResult(operation(id)), token);
+
+    /// <summary>
+    /// Retains exclusive project admission until an asynchronous mutation has finished.
+    /// </summary>
+    /// <param name="context">Exact bound context.</param>
+    /// <param name="expectedProjectId">The previously observed project UUID.</param>
+    /// <param name="operation">Mutation performed under the revalidated guard.</param>
+    /// <param name="token">Cancellation during routing, admission or mutation.</param>
+    /// <returns>The versioned mutation result or a closed validation or routing error.</returns>
+    internal Task<AdministrationResponse<T>> RunWriteOperationAsync<T>(string context, string expectedProjectId, Func<Guid, Task<T>> operation, CancellationToken token) where T : class
     {
         if (!ProjectManager.ValidProjectId(expectedProjectId, out var id))
             return Task.FromResult(AdministrationResponse<T>.Failure(ErrorCode.InvalidArgument));
-        return RunCoreAsync(context, ProjectAccess.Write, id, projectId => Task.FromResult(operation(projectId)), token);
+        return RunCoreAsync(context, ProjectAccess.Write, id, operation, token);
     }
 
     /// <summary>
@@ -81,20 +92,20 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
 
     private async Task<AdministrationResponse<T>> RunCoreAsync<T>(string context, ProjectAccess access, Guid? expectedProjectId, Func<Guid, Task<T>> operation, CancellationToken token) where T : class
     {
-        var initial = await projects.ResolveAsync(context, token).ConfigureAwait(false);
+        var initial = await projects.ResolveMemoryAsync(context, token).ConfigureAwait(false);
         if (!initial.Ok)
             return AdministrationResponse<T>.Failure(initial.Error!.Code);
-        var id = initial.Data!.ProjectId;
+        var id = initial.Data!.MemoryProjectId;
         checkpoint?.Invoke(LifecycleCheckpoint.Routed);
         return await locks.RunAsync(id, access, async () =>
         {
-            var current = await projects.ResolveAsync(context, token).ConfigureAwait(false);
+            var current = await projects.ResolveMemoryAsync(context, token).ConfigureAwait(false);
             if (!current.Ok)
                 return AdministrationResponse<T>.Failure(current.Error!.Code);
             // The expected UUID is a precondition, never an alternative routing target.
-            if (expectedProjectId.HasValue && current.Data!.ProjectId != expectedProjectId.Value)
+            if (expectedProjectId.HasValue && current.Data!.MemoryProjectId != expectedProjectId.Value)
                 return AdministrationResponse<T>.Failure(ErrorCode.ProjectMismatch);
-            if (current.Data!.ProjectId != id)
+            if (current.Data!.MemoryProjectId != id)
                 return AdministrationResponse<T>.Failure(ErrorCode.Conflict);
             token.ThrowIfCancellationRequested();
             return AdministrationResponse<T>.Success(await operation(id).ConfigureAwait(false));

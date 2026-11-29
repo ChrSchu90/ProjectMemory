@@ -65,6 +65,12 @@ public sealed class AdministrationErrorTests
             (ErrorCode.SearchUnavailable, "SEARCH_UNAVAILABLE", "The search executable is unavailable."),
             (ErrorCode.InvalidPattern, "INVALID_PATTERN", "Invalid search pattern or glob."),
             (ErrorCode.ScanLimit, "SCAN_LIMIT", "Scan limit reached. Narrow the selection or adjust the search options."),
+            (ErrorCode.InvalidPatch, "INVALID_PATCH", "Patch is invalid, not applicable or not a single-file text modification."),
+            (ErrorCode.PatchTimeout, "PATCH_TIMEOUT", "Patch exceeded its deadline."),
+            (ErrorCode.PatchLimit, "PATCH_LIMIT", "Patch resource limit reached."),
+            (ErrorCode.PatchFailed, "PATCH_FAILED", "Patch could not complete."),
+            (ErrorCode.PatchUnavailable, "PATCH_UNAVAILABLE", "The patch executable is unavailable."),
+            (ErrorCode.LastBinding, "LAST_BINDING", "The last active context binding cannot be removed. Bind another context first or delete the project."),
         ];
         CollectionAssert.AreEquivalent(Enum.GetValues<ErrorCode>(), expected.Select(item => item.Code).ToArray());
         var options = AdministrationTools.SerializerOptions;
@@ -92,7 +98,7 @@ public sealed class AdministrationErrorTests
     [TestMethod]
     public void DiagnosticEnumsPreserveWireNames()
     {
-        AssertWireNames<ErrorReason>(
+        AssertWireNames(
         [
             (ErrorReason.DirectoryEntries, "directory_entries"),
             (ErrorReason.DirectoryScanTime, "directory_scan_time"),
@@ -105,8 +111,9 @@ public sealed class AdministrationErrorTests
             (ErrorReason.Submatches, "submatches"),
             (ErrorReason.ContextLines, "context_lines"),
             (ErrorReason.Deadline, "deadline"),
+            (ErrorReason.PatchBytes, "patch_bytes"),
         ]);
-        AssertWireNames<ErrorUnit>(
+        AssertWireNames(
         [
             (ErrorUnit.Entries, "entries"),
             (ErrorUnit.Milliseconds, "milliseconds"),

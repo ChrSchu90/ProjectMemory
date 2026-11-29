@@ -1,15 +1,15 @@
 namespace ProjectMemory.Tests.Database;
 
-using System.IO;
-using System.Threading.Tasks;
-using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using ProjectMemory.Configuration;
 using ProjectMemory.Database;
-using ProjectMemory.Project;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Project;
 using ProjectMemory.Routing;
+using System.IO;
+using System.Threading.Tasks;
+using System;
 
 /// <summary>
 /// Owns isolated storage and services for tests that require a real SQLite database.
@@ -100,11 +100,16 @@ internal sealed class DatabaseFixture(string root, ServiceProvider services) : I
     }
 
     /// <summary>
-    /// Creates an active test project with a new immutable identifier.
+    /// Creates an active test project with a new immutable identifier and initial binding.
     /// </summary>
     /// <param name="name">The project name to register in the isolated database.</param>
+    /// <param name="contextId">The exact initial context, or a fixture-specific context derived from the name.</param>
     /// <returns>A task containing the newly persisted project.</returns>
-    public Task<ProjectRouting> CreateProjectAsync(string name) => Registry.CreateAsync(Guid.NewGuid(), name, ProjectStatus.Active);
+    public async Task<ProjectRouting> CreateProjectAsync(string name, string? contextId = null)
+    {
+        var created = await Registry.CreateAsync(Guid.NewGuid(), name, ProjectStatus.Active, ParseContext(contextId ?? "local:fixture-" + name));
+        return created.Value ?? throw new InvalidOperationException("Test project creation failed.");
+    }
 
     /// <summary>
     /// Opens a context configured for the fixture's database without connection pooling.

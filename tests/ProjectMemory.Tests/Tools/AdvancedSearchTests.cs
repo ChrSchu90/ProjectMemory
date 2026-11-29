@@ -471,8 +471,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
             var id = await Register(client);
             await Note(client, id, "one.md", "needle");
             var projects = host.Services.GetRequiredService<ProjectManager>();
-            var other = (await projects.CreateProjectAsync("Other")).Data!.Project.ProjectId.ToString();
-            await projects.BindAsync("local:other", other);
+            var other = (await projects.CreateProjectAsync("local:other", "Other")).Data!.ProjectId.ToString();
             var manager = host.Services.GetRequiredService<MemoryManager>();
             var files = host.Services.GetRequiredService<MemoryFileStore>();
             using var search = new RipgrepSearchService(manager, files, executable, TimeSpan.FromSeconds(20));
@@ -487,12 +486,12 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
 
             try
             {
-                var writer = projects.BindAsync("chat:alias", id);
+                var writer = projects.BindAsync(Context, id, "chat:alias");
                 Assert.IsFalse(writer.IsCompleted);
                 using var waiting = new CancellationTokenSource();
                 var extra = search.RunAsync("local:other", query, waiting.Token);
                 Assert.IsFalse(extra.IsCompleted);
-                Assert.IsTrue((await projects.BindAsync("chat:other", other).WaitAsync(watchdog.Token)).Ok);
+                Assert.IsTrue((await projects.BindAsync("local:other", other, "chat:other").WaitAsync(watchdog.Token)).Ok);
                 await waiting.CancelAsync();
                 await Assert.ThrowsAsync<OperationCanceledException>(() => extra);
                 Assert.HasCount(4, Directory.GetFiles(temp, "*.ready"));
@@ -550,7 +549,7 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
                 Assert.IsTrue(exited, $"Descendant {child} is still running (state {state}) after the bounded reaping wait.");
             }
 
-            Assert.IsTrue((await projects.BindAsync("chat:after-timeout", id)).Ok);
+            Assert.IsTrue((await projects.BindAsync(Context, id, "chat:after-timeout")).Ok);
             await File.WriteAllTextAsync(executable, "#!/bin/sh\nexec rg \"$@\"\n");
             Assert.IsTrue((await search.RunAsync(Context, query, default)).Ok);
         }
@@ -575,9 +574,8 @@ public sealed class AdvancedSearchTests : ServerHostTestBase
 
     private static async Task<string> Register(HttpClient client)
     {
-        var reply = await CallToolAsync(client, "create_project", new { project_name = "Corpus" });
-        var id = reply.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString()!;
-        await CallToolAsync(client, "bind_context", new { context_id = Context, project_id = id });
+        var reply = await CallToolAsync(client, "create_project", new { context_id = Context, project_name = "Corpus" });
+        var id = reply.GetProperty("data").GetProperty("project_id").GetString()!;
         return id;
     }
 

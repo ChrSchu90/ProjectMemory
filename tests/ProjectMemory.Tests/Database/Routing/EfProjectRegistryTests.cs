@@ -326,7 +326,11 @@ public sealed class EfProjectRegistryTests
         var memoryProjectName = "project-a";
         var registry = CreateRegistry(_databasePath);
 
-        var created = await registry.CreateAsync(memoryProjectId, memoryProjectName, ProjectStatus.Archived, CancellationToken.None);
+        var initial = DatabaseFixture.ParseContext("chat:Initial");
+        var result = await registry.CreateAsync(memoryProjectId, memoryProjectName, ProjectStatus.Archived, initial, CancellationToken.None);
+        Assert.IsNull(result.Error);
+        var created = result.Value!;
+        Assert.AreEqual(memoryProjectId, (await registry.FindBindingAsync(initial))!.MemoryProjectId);
         Assert.AreEqual(memoryProjectId, created.MemoryProjectId);
         Assert.AreEqual(memoryProjectName, created.MemoryProjectName);
         Assert.AreEqual(ProjectStatus.Archived, created.Status);
@@ -350,7 +354,7 @@ public sealed class EfProjectRegistryTests
         }
 
         var registry = CreateRegistry(_databasePath);
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => registry.CreateAsync(Guid.NewGuid(), "project-a", (ProjectStatus)int.MaxValue, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => registry.CreateAsync(Guid.NewGuid(), "project-a", (ProjectStatus)int.MaxValue, DatabaseFixture.ParseContext("chat:Initial"), CancellationToken.None));
     }
 
     /// <summary>
@@ -467,7 +471,7 @@ public sealed class EfProjectRegistryTests
 
         var projectId = Guid.NewGuid();
         var registry = CreateRegistry(_databasePath);
-        await registry.CreateAsync(projectId, "project-a", ProjectStatus.Active);
+        await registry.CreateAsync(projectId, "project-a", ProjectStatus.Active, DatabaseFixture.ParseContext("local:project-a"));
         Assert.IsTrue(ContextId.TryParse("chat:Portal", out var contextId));
 
         var created = await registry.BindAsync(contextId!, projectId);
@@ -517,14 +521,114 @@ public sealed class EfProjectRegistryTests
         var firstId = Guid.NewGuid();
         var secondId = Guid.NewGuid();
         var registry = CreateRegistry(_databasePath);
-        await registry.CreateAsync(firstId, "project-a", ProjectStatus.Active);
-        await registry.CreateAsync(secondId, "project-b", ProjectStatus.Active);
+        await registry.CreateAsync(firstId, "project-a", ProjectStatus.Active, DatabaseFixture.ParseContext("local:project-a"));
+        await registry.CreateAsync(secondId, "project-b", ProjectStatus.Active, DatabaseFixture.ParseContext("local:project-b"));
         Assert.IsTrue(ContextId.TryParse("git:github.com/Org/Repo", out var contextId));
 
         Assert.IsTrue((await registry.BindAsync(contextId!, firstId)).Changed);
         var rejected = await registry.BindAsync(contextId!, secondId);
         Assert.AreEqual(RegistryError.Conflict, rejected.Error);
         Assert.AreEqual(firstId, (await registry.FindBindingAsync(contextId!))!.MemoryProjectId);
+    }
+
+    /// <summary>
+    /// Verifies that renaming preserves identity, timestamps other than UpdatedAt, status and exact bindings; a no-op leaves UpdatedAt unchanged.
+    /// </summary>
+    /// <returns>A task completing after checking the persisted project and binding snapshots.</returns>
+    [TestMethod]
+    public async Task SetProjectNameAsyncPreservesIdentityAndUpdatesTimestampOnlyOnChange()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var project = await fixture.CreateProjectAsync("original");
+        var id = project.MemoryProjectId;
+        var key = DatabaseFixture.ParseContext("chat:Rename");
+        Assert.IsTrue((await fixture.Registry.BindAsync(key, id)).Changed);
+        Assert.IsTrue((await fixture.Registry.SetProjectStatusAsync(id, ProjectStatus.Archived)).Changed);
+        var previous = DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        await using (var context = fixture.CreateContext())
+        {
+            await context.RoutingProjects.Where(row => row.MemoryProjectId == id).ExecuteUpdateAsync(update => update.SetProperty(row => row.UpdatedAt, previous));
+        }
+
+        async Task<ProjectRoutingEntity> ReadEntityAsync()
+        {
+            await using var context = fixture.CreateContext();
+            return await context.RoutingProjects.AsNoTracking().SingleAsync(row => row.MemoryProjectId == id);
+        }
+
+        var before = await ReadEntityAsync();
+        var change = await fixture.Registry.SetProjectNameAsync(id, "Original");
+        Assert.IsNull(change.Error);
+        Assert.IsTrue(change.Changed);
+        Assert.AreEqual(new ProjectRouting(id, "Original", ProjectStatus.Archived), change.Value);
+        var after = await ReadEntityAsync();
+        Assert.AreEqual(before.Id, after.Id);
+        Assert.AreEqual(before.CreatedAt, after.CreatedAt);
+        Assert.AreEqual("Original", after.MemoryProjectName);
+        Assert.AreEqual(ProjectStatus.Archived, after.Status);
+        Assert.IsTrue(after.UpdatedAt > previous);
+        Assert.AreEqual(id, (await fixture.Registry.FindBindingAsync(key))!.MemoryProjectId);
+        // Persist a known timestamp so the no-op assertion does not depend on clock resolution.
+        await using (var context = fixture.CreateContext())
+        {
+            await context.RoutingProjects.Where(row => row.MemoryProjectId == id).ExecuteUpdateAsync(update => update.SetProperty(row => row.UpdatedAt, previous));
+        }
+
+        var unchanged = await fixture.Registry.SetProjectNameAsync(id, "Original");
+        Assert.IsFalse(unchanged.Changed);
+        Assert.IsNull(unchanged.Error);
+        Assert.AreEqual(change.Value, unchanged.Value);
+        Assert.AreEqual(previous, (await ReadEntityAsync()).UpdatedAt);
+    }
+
+    /// <summary>
+    /// Verifies that duplicate, blocked, unknown and cancelled renames do not modify registry state.
+    /// </summary>
+    /// <returns>A task completing after checking rejected changes and persisted identities.</returns>
+    [TestMethod]
+    public async Task SetProjectNameAsyncRejectsConflictsAndBlockedProjects()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var a = await fixture.CreateProjectAsync("a");
+        var b = await fixture.CreateProjectAsync("b");
+        Assert.AreEqual(RegistryError.AlreadyExists, (await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "b")).Error);
+        Assert.AreEqual(RegistryError.ProjectNotFound, (await fixture.Registry.SetProjectNameAsync(Guid.NewGuid(), "missing")).Error);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "cancelled", cancelled.Token));
+        await using (var context = fixture.CreateContext())
+        {
+            await context.RoutingProjects.Where(row => row.MemoryProjectId == a.MemoryProjectId)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.DeletionPending, true));
+        }
+
+        Assert.AreEqual(RegistryError.ProjectBlocked, (await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "blocked")).Error);
+        Assert.AreEqual(RegistryError.ProjectBlocked, (await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "a")).Error);
+        Assert.AreEqual(a, await fixture.Registry.FindByMemoryProjectIdAsync(a.MemoryProjectId));
+        Assert.AreEqual(b, await fixture.Registry.FindByMemoryProjectIdAsync(b.MemoryProjectId));
+    }
+
+    /// <summary>
+    /// Verifies that simultaneous renames of different projects to the same name cannot both succeed.
+    /// </summary>
+    /// <returns>A task completing after the unique-name race and registry verification.</returns>
+    [TestMethod]
+    public async Task ConcurrentRenamesRespectUniqueName()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var a = await fixture.CreateProjectAsync("a");
+        var b = await fixture.CreateProjectAsync("b");
+        using var gate = new ManualResetEventSlim();
+        var first = Task.Run(async () => { gate.Wait(); return await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "shared"); });
+        var second = Task.Run(async () => { gate.Wait(); return await fixture.Registry.SetProjectNameAsync(b.MemoryProjectId, "shared"); });
+        gate.Set();
+        var results = await Task.WhenAll(first, second);
+        Assert.AreEqual(1, results.Count(result => result.Changed));
+        Assert.AreEqual(1, results.Count(result => result.Error == RegistryError.AlreadyExists));
+        var persisted = await fixture.Registry.ListProjectsPageAsync(0, 10);
+        Assert.HasCount(2, persisted);
+        Assert.AreEqual(1, persisted.Count(project => project.MemoryProjectName == "shared"));
+        Assert.AreEqual(1, persisted.Count(project => project == a || project == b));
     }
 
     /// <summary>
@@ -619,12 +723,12 @@ public sealed class EfProjectRegistryTests
 
         var registry = CreateRegistry(_databasePath);
         var projects = new ProjectManager(registry, new ProjectLocks());
-        Assert.AreEqual(projectId, (await projects.ResolveAsync(context)).Data!.ProjectId);
+        Assert.AreEqual(projectId, (await projects.ResolveMemoryAsync(context)).Data!.MemoryProjectId);
 
         Assert.IsTrue((await registry.SetProjectStatusAsync(projectId, ProjectStatus.Archived)).Changed);
-        Assert.AreEqual(ErrorCode.ProjectArchived, (await projects.ResolveAsync(context)).Error!.Code);
+        Assert.AreEqual(ErrorCode.ProjectArchived, (await projects.ResolveMemoryAsync(context)).Error!.Code);
         Assert.IsTrue((await registry.SetProjectStatusAsync(projectId, ProjectStatus.Active)).Changed);
-        Assert.AreEqual(projectId, (await projects.ResolveAsync(context)).Data!.ProjectId);
+        Assert.AreEqual(projectId, (await projects.ResolveMemoryAsync(context)).Data!.MemoryProjectId);
 
         var options = ContextOptions.Create(_databasePath, pooling: false);
         await using (var dbContext = new ProjectMemoryDbContext(options))
@@ -632,7 +736,7 @@ public sealed class EfProjectRegistryTests
             await dbContext.ContextBindings.ExecuteUpdateAsync(update => update.SetProperty(binding => binding.Status, Status.Inactive));
         }
 
-        Assert.AreEqual(ErrorCode.ContextUnbound, (await projects.ResolveAsync(context)).Error!.Code);
+        Assert.AreEqual(ErrorCode.ContextUnbound, (await projects.ResolveMemoryAsync(context)).Error!.Code);
         Assert.IsTrue(ContextId.TryParse(context, out var contextId));
         Assert.AreEqual(RegistryError.Conflict, (await registry.BindAsync(contextId!, projectId)).Error);
     }
@@ -642,7 +746,7 @@ public sealed class EfProjectRegistryTests
     /// </summary>
     /// <returns>A task that completes when the test has verified that removing an active exact context binding deletes only the binding and preserves its project routing.</returns>
     [TestMethod]
-    public async Task TryRemoveBindingAsyncRemovesActiveBindingAndPreservesProjectRouting()
+    public async Task UnbindAsyncRemovesActiveBindingAndPreservesProjectRouting()
     {
         var memoryProjectId = Guid.NewGuid();
         await CreateDatabaseAsync(_databasePath, new ProjectRoutingEntity
@@ -660,8 +764,8 @@ public sealed class EfProjectRegistryTests
         Assert.IsTrue(ContextId.TryParse("git:github.com/ChrSchu90/ProjectMemory", out var contextId));
         Assert.IsTrue(ContextId.TryParse("chat:chatty-mcp-and-aiharborvm", out var otherContextId));
         var registry = CreateRegistry(_databasePath);
-        var removed = await registry.TryRemoveBindingAsync(contextId!, CancellationToken.None);
-        Assert.IsTrue(removed);
+        var removed = await registry.UnbindAsync(contextId!, memoryProjectId, CancellationToken.None);
+        Assert.IsTrue(removed.Changed);
         Assert.IsNull(await registry.FindBindingAsync(contextId!, CancellationToken.None));
         Assert.IsNotNull(await registry.FindBindingAsync(otherContextId!, CancellationToken.None));
 
@@ -671,15 +775,16 @@ public sealed class EfProjectRegistryTests
     }
 
     /// <summary>
-    /// Verifies that removing an inactive exact context binding physically deletes it instead of changing its status.
+    /// Verifies that an inactive exact binding cannot be used to remove a binding.
     /// </summary>
-    /// <returns>A task that completes when the test has verified that removing an inactive exact context binding physically deletes it instead of changing its status.</returns>
+    /// <returns>A task completing after verifying that the inactive binding is retained.</returns>
     [TestMethod]
-    public async Task TryRemoveBindingAsyncRemovesInactiveBinding()
+    public async Task UnbindAsyncRejectsInactiveBinding()
     {
+        var projectId = Guid.NewGuid();
         await CreateDatabaseAsync(_databasePath, new ProjectRoutingEntity
         {
-            MemoryProjectId = Guid.NewGuid(),
+            MemoryProjectId = projectId,
             MemoryProjectName = "project-a",
             Status = ProjectStatus.Active,
             Bindings =
@@ -695,17 +800,17 @@ public sealed class EfProjectRegistryTests
 
         Assert.IsTrue(ContextId.TryParse("git:github.com/ChrSchu90/ProjectMemory", out var contextId));
         var registry = CreateRegistry(_databasePath);
-        var removed = await registry.TryRemoveBindingAsync(contextId!, CancellationToken.None);
-        Assert.IsTrue(removed);
-        Assert.IsNull(await registry.FindBindingAsync(contextId!, CancellationToken.None));
+        var removed = await registry.UnbindAsync(contextId!, projectId, CancellationToken.None);
+        Assert.AreEqual(RegistryError.ContextUnbound, removed.Error);
+        Assert.IsNotNull(await registry.FindBindingAsync(contextId!, CancellationToken.None));
     }
 
     /// <summary>
-    /// Verifies that removing an unknown exact context binding returns false without creating or changing registry state.
+    /// Verifies that removing an unknown exact context binding returns a typed error without changing registry state.
     /// </summary>
-    /// <returns>A task that completes when the test has verified that removing an unknown exact context binding returns false without creating or changing registry state.</returns>
+    /// <returns>A task completing after verifying the typed missing-binding error.</returns>
     [TestMethod]
-    public async Task TryRemoveBindingAsyncReturnsFalseForUnknownContext()
+    public async Task UnbindAsyncRejectsUnknownContext()
     {
         var options = ContextOptions.Create(_databasePath, pooling: false);
         await using (var dbContext = new ProjectMemoryDbContext(options))
@@ -715,7 +820,7 @@ public sealed class EfProjectRegistryTests
 
         Assert.IsTrue(ContextId.TryParse("git:github.com/ChrSchu90/ProjectMemory", out var contextId));
         var registry = CreateRegistry(_databasePath);
-        Assert.IsFalse(await registry.TryRemoveBindingAsync(contextId!, CancellationToken.None));
+        Assert.AreEqual(RegistryError.ContextUnbound, (await registry.UnbindAsync(contextId!, Guid.NewGuid(), CancellationToken.None)).Error);
     }
 
     /// <summary>
@@ -736,11 +841,11 @@ public sealed class EfProjectRegistryTests
         Assert.IsTrue(ContextId.TryParse(context, out var contextId));
         var registry = CreateRegistry(_databasePath);
         var projects = new ProjectManager(registry, new ProjectLocks());
-        await registry.CreateAsync(projectId, "project-a", ProjectStatus.Active);
+        await registry.CreateAsync(projectId, "project-a", ProjectStatus.Active, DatabaseFixture.ParseContext("local:project-a"));
         Assert.IsTrue((await registry.BindAsync(contextId!, projectId)).Changed);
         Assert.AreEqual(projectId, (await projects.ResolveAsync(context)).Data!.ProjectId);
 
-        Assert.IsTrue(await registry.TryRemoveBindingAsync(contextId!));
+        Assert.IsTrue((await registry.UnbindAsync(contextId!, projectId)).Changed);
         Assert.AreEqual(ErrorCode.ContextUnbound, (await projects.ResolveAsync(context)).Error!.Code);
 
         Assert.IsTrue((await registry.BindAsync(contextId!, projectId)).Changed);
@@ -762,12 +867,8 @@ public sealed class EfProjectRegistryTests
     public async Task ExactCaseBindingsRemainIndependent(string upper, string lower)
     {
         await using var fixture = await DatabaseFixture.CreateAsync();
-        var a = await fixture.CreateProjectAsync("a");
-        var b = await fixture.CreateProjectAsync("b");
-        var first = await fixture.Registry.BindAsync(DatabaseFixture.ParseContext(upper), a.MemoryProjectId);
-        var second = await fixture.Registry.BindAsync(DatabaseFixture.ParseContext(lower), b.MemoryProjectId);
-        Assert.IsTrue(first.Changed);
-        Assert.IsTrue(second.Changed);
+        var a = await fixture.CreateProjectAsync("a", upper);
+        var b = await fixture.CreateProjectAsync("b", lower);
         var projects = fixture.Services.GetRequiredService<ProjectManager>();
         Assert.AreEqual(a.MemoryProjectId, (await projects.ResolveAsync(upper)).Data!.ProjectId);
         Assert.AreEqual(b.MemoryProjectId, (await projects.ResolveAsync(lower)).Data!.ProjectId);
@@ -802,7 +903,7 @@ public sealed class EfProjectRegistryTests
         var winner = results.Single(result => result.Changed).Value!;
         var stored = await fixture.Registry.FindBindingAsync(context);
         Assert.AreEqual(winner.MemoryProjectId, stored!.MemoryProjectId);
-        Assert.HasCount(1, await fixture.Registry.ListBindingsPageAsync(null, 0, 10));
+        Assert.HasCount(sameProject ? 2 : 3, await fixture.Registry.ListBindingsPageAsync(null, 0, 10));
     }
 
     /// <summary>
@@ -824,20 +925,17 @@ public sealed class EfProjectRegistryTests
         gate.Set();
         await Task.WhenAll(bind, archive);
         var result = await bind;
-        Assert.IsTrue(result.Error is null or RegistryError.ProjectArchived);
+        Assert.IsNull(result.Error);
+        Assert.IsTrue(result.Changed);
         Assert.AreEqual(ProjectStatus.Archived, (await fixture.Registry.FindByMemoryProjectIdAsync(a.MemoryProjectId))!.Status);
         var projects = fixture.Services.GetRequiredService<ProjectManager>();
         var archivedResolution = await projects.ResolveAsync("chat:Race");
-        Assert.IsFalse(archivedResolution.Ok);
-        Assert.AreEqual(result.Error is null ? ErrorCode.ProjectArchived : ErrorCode.ContextUnbound, archivedResolution.Error!.Code);
+        Assert.IsTrue(archivedResolution.Ok);
+        Assert.AreEqual(ProjectStatus.Archived, archivedResolution.Data!.Status);
+        Assert.AreEqual(ErrorCode.ProjectArchived, (await projects.ResolveMemoryAsync("chat:Race")).Error!.Code);
         Assert.AreEqual(b.MemoryProjectId, (await projects.ResolveAsync("chat:Other")).Data!.ProjectId);
         await fixture.Registry.SetProjectStatusAsync(a.MemoryProjectId, ProjectStatus.Active);
-        var resolution = await projects.ResolveAsync("chat:Race");
-        Assert.AreEqual(result.Error is null, resolution.Ok);
-        if (resolution.Ok)
-            Assert.AreEqual(a.MemoryProjectId, resolution.Data!.ProjectId);
-        else
-            Assert.AreEqual(ErrorCode.ContextUnbound, resolution.Error!.Code);
+        Assert.AreEqual(a.MemoryProjectId, (await projects.ResolveAsync("chat:Race")).Data!.ProjectId);
     }
 
     /// <summary>
@@ -860,7 +958,94 @@ public sealed class EfProjectRegistryTests
 
         await Assert.ThrowsAsync<DbUpdateException>(() => fixture.Registry.SetProjectStatusAsync(a.MemoryProjectId, ProjectStatus.Archived));
         Assert.AreEqual(a, await fixture.Registry.FindByMemoryProjectIdAsync(a.MemoryProjectId));
+        Assert.HasCount(1, await fixture.Registry.ListBindingsPageAsync(null, 0, 10));
+    }
+
+    /// <summary>
+    /// Verifies that a failed initial binding insertion rolls back the newly created project.
+    /// </summary>
+    /// <returns>A task completing after checking that neither row exists.</returns>
+    [TestMethod]
+    public async Task InitialBindingFailureRollsBackProject()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        await using (var context = fixture.CreateContext())
+        {
+            await context.Database.ExecuteSqlRawAsync("CREATE TRIGGER RejectInitialBinding BEFORE INSERT ON ContextBindings BEGIN SELECT RAISE(ABORT, 'isolated fault'); END;");
+        }
+
+        var id = Guid.NewGuid();
+        var key = DatabaseFixture.ParseContext("chat:Initial");
+        await Assert.ThrowsAsync<DbUpdateException>(() => fixture.Registry.CreateAsync(id, "atomic", ProjectStatus.Active, key));
+        Assert.IsEmpty(await fixture.Registry.ListProjectsPageAsync(0, 10));
         Assert.IsEmpty(await fixture.Registry.ListBindingsPageAsync(null, 0, 10));
+    }
+
+    /// <summary>
+    /// Verifies that concurrent project creations cannot leave duplicate or unbound projects.
+    /// </summary>
+    /// <param name="sameContext">Whether the requests collide on context instead of display name.</param>
+    /// <returns>A task completing after verifying exactly one project and its initial binding.</returns>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ConcurrentProjectCreationIsAtomic(bool sameContext)
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        using var gate = new ManualResetEventSlim();
+        var first = Task.Run(async () => { gate.Wait(); return await fixture.Registry.CreateAsync(Guid.NewGuid(), "first", ProjectStatus.Active, DatabaseFixture.ParseContext("chat:First")); });
+        var second = Task.Run(async () => { gate.Wait(); return await fixture.Registry.CreateAsync(Guid.NewGuid(), sameContext ? "second" : "first", ProjectStatus.Active, DatabaseFixture.ParseContext(sameContext ? "chat:First" : "chat:Second")); });
+        gate.Set();
+        var results = await Task.WhenAll(first, second);
+        Assert.AreEqual(1, results.Count(result => result.Changed));
+        Assert.AreEqual(1, results.Count(result => result.Error == (sameContext ? RegistryError.Conflict : RegistryError.AlreadyExists)));
+        var project = (await fixture.Registry.ListProjectsPageAsync(0, 10)).Single();
+        var binding = (await fixture.Registry.ListBindingsPageAsync(null, 0, 10)).Single();
+        Assert.AreEqual(project.MemoryProjectId, binding.MemoryProjectId);
+        Assert.AreEqual(Status.Active, binding.Status);
+    }
+
+    /// <summary>
+    /// Verifies that simultaneous removals retain one active binding even in an archived project.
+    /// </summary>
+    /// <param name="archived">Whether the project is archived before removal.</param>
+    /// <returns>A task completing after verifying the last-binding invariant.</returns>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ConcurrentUnbindsRetainLastActiveBinding(bool archived)
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var project = await fixture.CreateProjectAsync("a", "chat:First");
+        var id = project.MemoryProjectId;
+        var firstKey = DatabaseFixture.ParseContext("chat:First");
+        var secondKey = DatabaseFixture.ParseContext("chat:Second");
+        Assert.IsTrue((await fixture.Registry.BindAsync(secondKey, id)).Changed);
+        var inactive = DatabaseFixture.ParseContext("chat:Inactive");
+        Assert.IsTrue((await fixture.Registry.BindAsync(inactive, id)).Changed);
+        await using (var db = fixture.CreateContext())
+        {
+            await db.ContextBindings.Where(binding => binding.BindingName == inactive.BindingName).ExecuteUpdateAsync(setters => setters.SetProperty(binding => binding.Status, Status.Inactive));
+        }
+
+        if (archived)
+        {
+            Assert.IsTrue((await fixture.Registry.SetProjectStatusAsync(id, ProjectStatus.Archived)).Changed);
+        }
+
+        using var gate = new ManualResetEventSlim();
+        var first = Task.Run(async () => { gate.Wait(); return await fixture.Registry.UnbindAsync(firstKey, id); });
+        var second = Task.Run(async () => { gate.Wait(); return await fixture.Registry.UnbindAsync(secondKey, id); });
+        gate.Set();
+        var results = await Task.WhenAll(first, second);
+        Assert.AreEqual(1, results.Count(result => result.Changed));
+        Assert.AreEqual(1, results.Count(result => result.Error == RegistryError.LastBinding));
+        var remaining = await fixture.Registry.ListBindingsPageAsync(id, 0, 10);
+        Assert.AreEqual(1, remaining.Count(binding => binding.Status == Status.Active));
+        Assert.AreEqual(1, remaining.Count(binding => binding.Status == Status.Inactive));
+        var key = remaining.Single(binding => binding.Status == Status.Active).ContextId;
+        Assert.AreEqual(RegistryError.LastBinding, (await fixture.Registry.UnbindAsync(key, id)).Error);
+        Assert.AreEqual(RegistryError.ProjectMismatch, (await fixture.Registry.UnbindAsync(key, Guid.NewGuid())).Error);
     }
 
     #endregion

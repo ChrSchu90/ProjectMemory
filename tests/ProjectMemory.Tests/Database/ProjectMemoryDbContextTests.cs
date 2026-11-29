@@ -56,10 +56,8 @@ public sealed class ProjectMemoryDbContextTests
     public async Task CurrentSchemaPersistsProjectsAndBindings()
     {
         await using var fixture = await DatabaseFixture.CreateAsync();
-        var a = await fixture.CreateProjectAsync("a");
-        var b = await fixture.CreateProjectAsync("b");
-        await fixture.Registry.BindAsync(DatabaseFixture.ParseContext("chat:Portal"), a.MemoryProjectId);
-        await fixture.Registry.BindAsync(DatabaseFixture.ParseContext("chat:portal"), b.MemoryProjectId);
+        var a = await fixture.CreateProjectAsync("a", "chat:Portal");
+        var b = await fixture.CreateProjectAsync("b", "chat:portal");
         await fixture.Registry.SetProjectStatusAsync(b.MemoryProjectId, ProjectStatus.Archived);
         await fixture.Services.MigrateDatabaseAsync();
 
@@ -146,10 +144,8 @@ public sealed class ProjectMemoryDbContextTests
     public async Task DatabaseRejectsInvalidRegistryValues(string invalid)
     {
         await using var fixture = await DatabaseFixture.CreateAsync();
-        var a = await fixture.CreateProjectAsync("a");
-        var b = await fixture.CreateProjectAsync("b");
-        await fixture.Registry.BindAsync(DatabaseFixture.ParseContext("chat:Portal"), a.MemoryProjectId);
-        await fixture.Registry.BindAsync(DatabaseFixture.ParseContext("chat:portal"), b.MemoryProjectId);
+        var a = await fixture.CreateProjectAsync("a", "chat:Portal");
+        var b = await fixture.CreateProjectAsync("b", "chat:portal");
         await fixture.Registry.SetProjectStatusAsync(b.MemoryProjectId, ProjectStatus.Archived);
         await using (var context = fixture.CreateContext())
         {
