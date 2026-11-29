@@ -2,6 +2,7 @@
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @implements IAsyncDisposable
 @inject WebAdminService Admin
+@using ProjectMemory.Hosting
 @using ProjectMemory.Search
 @inject IJSRuntime JS
 
@@ -166,6 +167,7 @@
         <MudIcon Icon="@Icons.Material.Filled.Storage" Class="mr-2" />
         <MudText Typo="Typo.h6">Project Memory</MudText>
         <MudSpacer />
+        <a class="mud-typography mud-typography-caption pm-version-link" href="https://github.com/ChrSchu90/ProjectMemory" target="_blank" rel="noopener noreferrer" title="Open Project Memory on GitHub">v@(ServerHost.Version) · GitHub</a>
         <MudIconButton Icon="@(_isDarkMode ? Icons.Material.Filled.LightMode : Icons.Material.Filled.DarkMode)" Color="Color.Inherit" Disabled="@(!_ready || _busy)" OnClick="() => SetDarkModeAsync(!_isDarkMode)" title="@(_isDarkMode ? "Switch to light mode" : "Switch to dark mode")" aria-label="@(_isDarkMode ? "Switch to light mode" : "Switch to dark mode")" />
         <MudIconButton Icon="@Icons.Material.Filled.Logout" ButtonType="ButtonType.Submit" Color="Color.Inherit" Ripple="false" form="pm-logout" title="Sign out" aria-label="Sign out" />
     </MudAppBar>

@@ -35,6 +35,17 @@
     padding: .5rem .75rem;
 }
 
+.pm-version-link {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-inline-end: .5rem;
+    color: inherit;
+    text-decoration: underline;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .pm-project-heading {
     font-size: 1rem;
     font-weight: 600;
