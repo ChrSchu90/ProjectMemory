@@ -9,6 +9,9 @@
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
         "ProjectMemory__LogLevel": "Debug",
+        "ProjectMemory__EnableWebInterface": "true",
+        "ProjectMemory__WebInterfacePort": "6190",
+        "ProjectMemory__AdminPassword": "debug",
         "ProjectMemory__DataDirectory": "/tmp/project-memory/data"
       }
     }

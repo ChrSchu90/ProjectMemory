@@ -1,0 +1,323 @@
+@page "/"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IAsyncDisposable
+@inject WebAdminService Admin
+@using ProjectMemory.Search
+@inject IJSRuntime JS
+
+<MudThemeProvider IsDarkMode="@_isDarkMode" ObserveSystemDarkModeChange="false" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudDialog @bind-Visible="_managementVisible" Options="@ManagementDialogOptions">
+    <TitleContent>
+        <MudText Typo="Typo.h6">Manage project</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="2">
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">@_error</MudAlert>
+            }
+            @if (_message is not null)
+            {
+                <MudAlert Severity="Severity.Success" Variant="Variant.Outlined">@_message</MudAlert>
+            }
+            @if (_selected is not null)
+            {
+                <div class="pm-wrap">
+                    <MudText Typo="Typo.subtitle1">@_selected.MemoryProjectName</MudText>
+                    <MudText Typo="Typo.caption">@_selected.MemoryProjectId · @ProjectLabel(_selected)</MudText>
+                </div>
+                <MudStack Row="true" Wrap="Wrap.Wrap" Spacing="1">
+                    <MudButton Size="Size.Small" Disabled="@(_busy || _selected.DeletionPending)" OnClick="() => ShowProjectDialog(ProjectAction.Rename)">Rename</MudButton>
+                    @if (_selected.Status == ProjectStatus.Active)
+                    {
+                        <MudButton Size="Size.Small" Disabled="@(_busy || _selected.DeletionPending)" OnClick="() => ShowProjectDialog(ProjectAction.Archive)">Archive</MudButton>
+                    }
+                    else
+                    {
+                        <MudButton Size="Size.Small" Disabled="@(_busy || _selected.DeletionPending)" OnClick="() => ShowProjectDialog(ProjectAction.Reactivate)">Reactivate</MudButton>
+                    }
+                    <MudButton Size="Size.Small" Color="Color.Error" Disabled="@(_busy || _selected.DeletionPending)" OnClick="() => ShowProjectDialog(ProjectAction.Delete)">Delete</MudButton>
+                </MudStack>
+                <MudDivider />
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                    <MudText Typo="Typo.h6">Context bindings</MudText>
+                    <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" Disabled="@(_busy || _selected.DeletionPending)" OnClick="ReloadBindingsAsync" title="Refresh bindings" aria-label="Refresh bindings" />
+                </MudStack>
+                @if (_selected.DeletionPending)
+                {
+                    <MudText>Deletion is pending. Ordinary administration is blocked.</MudText>
+                }
+                else
+                {
+                    <MudStack Spacing="1">
+                        @foreach (var binding in _bindings)
+                        {
+                            <BindingRow @key="binding.ContextId" ContextId="@binding.ContextId" Active="@binding.Active" Disabled="@_busy" CanRemove="@(binding.Active && _bindings.Count(item => item.Active) > 1)" OnCopy="() => CopyBindingAsync(binding.ContextId)" OnRemove="() => RemoveBindingAsync(binding.ContextId)" />
+                        }
+                    </MudStack>
+                    <MudStack Row="true" Breakpoint="Breakpoint.Xs" AlignItems="AlignItems.Stretch" Spacing="3">
+                        <MudTextField T="string" @bind-Value="_newBinding" Label="Exact context ID (git:, chat:, local:)" MaxLength="261" Immediate="true" Disabled="@_busy" Variant="Variant.Outlined" Class="flex-grow-1" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrEmpty(_newBinding))" OnClick="AddBindingAsync">Add binding</MudButton>
+                    </MudStack>
+                    <MudText Typo="Typo.caption">To replace a context ID, add the new binding before removing the old one.</MudText>
+                }
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Disabled="@_busy" OnClick="CloseProjectManagement">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+<MudDialog @bind-Visible="_projectDialogVisible" Options="@OperationDialogOptions">
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(_projectAction) project</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3">
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">@_error</MudAlert>
+            }
+            @if (_projectTarget is not null)
+            {
+                <div class="pm-wrap">
+                    <MudText>@_projectTarget.MemoryProjectName</MudText>
+                    <MudText Typo="Typo.caption">@_projectTarget.MemoryProjectId</MudText>
+                </div>
+            }
+            @if (_projectAction is ProjectAction.Create or ProjectAction.Rename)
+            {
+                <MudTextField T="string" @bind-Value="_projectName" Label="Project name" Required="true" MaxLength="255" Immediate="true" Disabled="@_busy" Variant="Variant.Outlined" />
+            }
+            @if (_projectAction == ProjectAction.Create)
+            {
+                <MudTextField T="string" @bind-Value="_initialContext" Label="Initial exact context ID (git:, chat:, local:)" Required="true" MaxLength="261" Immediate="true" Disabled="@_busy" Variant="Variant.Outlined" />
+                <MudText Typo="Typo.caption">The project and its initial binding are created together.</MudText>
+            }
+            else if (_projectAction == ProjectAction.Archive)
+            {
+                <MudText>Archiving blocks all note access, but preserves the project, its notes and its bindings.</MudText>
+            }
+            else if (_projectAction == ProjectAction.Reactivate)
+            {
+                <MudText>Reactivating restores note access through the existing bindings.</MudText>
+            }
+            else if (_projectAction == ProjectAction.Delete)
+            {
+                <MudAlert Severity="Severity.Error">This permanently deletes the project, all its notes and all its context bindings. This cannot be undone.</MudAlert>
+                <MudTextField T="string" @bind-Value="_confirmedProjectName" Label="Type the exact project name to confirm" Required="true" MaxLength="255" Immediate="true" Disabled="@_busy" Variant="Variant.Outlined" />
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Disabled="@_busy" OnClick="CancelProjectDialog">Cancel</MudButton>
+        <MudButton Color="@(_projectAction == ProjectAction.Delete ? Color.Error : Color.Primary)" Variant="Variant.Filled" Disabled="@(!CanConfirmProjectAction())" OnClick="ConfirmProjectActionAsync">@_projectAction.ToString()</MudButton>
+    </DialogActions>
+</MudDialog>
+
+<MudDialog @bind-Visible="_noteDialogVisible" Options="@OperationDialogOptions">
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(_noteAction) note</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3">
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">@_error</MudAlert>
+            }
+            <div class="pm-wrap">
+                <MudText>@(_noteTarget?.MemoryProjectName)</MudText>
+                @if (_noteSourcePath is not null)
+                {
+                    <MudText Typo="Typo.body2">@_noteSourcePath</MudText>
+                }
+            </div>
+            @if (_noteAction == NoteAction.Create)
+            {
+                <MudTextField T="string" @bind-Value="_noteDestination" Label="Relative Markdown path" HelperText="For example: Architecture/Overview.md. Missing folders are created automatically." Required="true" MaxLength="1024" Immediate="true" Disabled="@_busy" Variant="Variant.Outlined" />
+            }
+            else if (_noteAction == NoteAction.Rename)
+            {
+                <MudTextField T="string" @bind-Value="_noteDestination" Label="New file name (.md)" HelperText="The note stays in its current folder." Required="true" MaxLength="255" Immediate="true" Disabled="@_busy" Variant="Variant.Outlined" />
+            }
+            else if (_noteAction == NoteAction.Move)
+            {
+                <MudTextField T="string" @bind-Value="_noteDestination" Label="Destination folder" HelperText="Use a relative folder path without a trailing slash. Leave empty for the project root." MaxLength="1024" Immediate="true" Disabled="@_busy" Variant="Variant.Outlined" />
+            }
+            else if (_noteAction == NoteAction.Delete)
+            {
+                <MudAlert Severity="Severity.Error">This permanently deletes the selected note. This cannot be undone.</MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Disabled="@_busy" OnClick="CancelNoteDialog">Cancel</MudButton>
+        <MudButton Color="@(_noteAction == NoteAction.Delete ? Color.Error : Color.Primary)" Variant="Variant.Filled" Disabled="@(!CanConfirmNoteAction())" OnClick="ConfirmNoteActionAsync">@_noteAction.ToString()</MudButton>
+    </DialogActions>
+</MudDialog>
+
+<main class="pm-workspace" data-theme="@(_isDarkMode ? "dark" : "light")" aria-busy="@_busy">
+    <MudAppBar Fixed="false" Dense="true" Elevation="0" Class="border-b flex-shrink-0">
+        <MudIcon Icon="@Icons.Material.Filled.Storage" Class="mr-2" />
+        <MudText Typo="Typo.h6">Project Memory</MudText>
+        <MudSpacer />
+        <MudIconButton Icon="@(_isDarkMode ? Icons.Material.Filled.LightMode : Icons.Material.Filled.DarkMode)" Color="Color.Inherit" Disabled="@(!_ready || _busy)" OnClick="() => SetDarkModeAsync(!_isDarkMode)" title="@(_isDarkMode ? "Switch to light mode" : "Switch to dark mode")" aria-label="@(_isDarkMode ? "Switch to light mode" : "Switch to dark mode")" />
+        <MudIconButton Icon="@Icons.Material.Filled.Logout" ButtonType="ButtonType.Submit" Color="Color.Inherit" Ripple="false" form="pm-logout" title="Sign out" aria-label="Sign out" />
+    </MudAppBar>
+    <div class="pm-project-bar">
+        <MudIconButton Icon="@Icons.Material.Filled.Menu" Size="Size.Small" OnClick="ToggleExplorer" title="Toggle explorer" aria-label="Toggle explorer" aria-expanded="@(_explorerVisible ? "true" : "false")" aria-controls="pm-explorer" />
+        <span class="pm-project-heading">Projects</span>
+        <ProjectPicker Projects="@_projects" Selected="@_selected" Offset="@_offset" Disabled="@(!_ready || _busy)" OnSelect="OpenProjectAsync" OnPrevious="PreviousPageAsync" OnNext="NextPageAsync" />
+        @if (_selected is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Color="@(_selected.DeletionPending ? Color.Error : _selected.Status == ProjectStatus.Active ? Color.Success : Color.Default)" Variant="Variant.Outlined">@ProjectLabel(_selected)</MudChip>
+        }
+        <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" Color="Color.Primary" Disabled="@(!_ready || _busy)" OnClick="() => ShowProjectDialog(ProjectAction.Create)" title="Create project" aria-label="Create project" />
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" Disabled="@(!_ready || _busy)" OnClick="ReloadProjectsAsync" title="Refresh projects" aria-label="Refresh projects" />
+        <MudIconButton Icon="@Icons.Material.Filled.Settings" Size="Size.Small" Disabled="@(!_ready || _busy || _selected is null)" OnClick="ShowProjectManagement" title="Manage project" aria-label="Manage project" />
+    </div>
+    @if (_error is not null || _message is not null)
+    {
+        <div class="pm-notification" role="status">
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">@_error</MudAlert>
+            }
+            @if (_message is not null)
+            {
+                <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true">@_message</MudAlert>
+            }
+            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="DismissNotification" title="Dismiss notification" aria-label="Dismiss notification" />
+        </div>
+    }
+    <div class="pm-work-area" data-explorer="@(_explorerVisible ? "open" : "closed")">
+        <nav id="pm-explorer" class="pm-navigation" aria-label="Project explorer" hidden="@(!_explorerVisible)">
+            <div class="pm-explorer-heading">
+                <MudText Typo="Typo.subtitle2">Explorer</MudText>
+                <MudSpacer />
+                <MudIconButton Icon="@Icons.Material.Filled.NoteAdd" Size="Size.Small" Color="Color.Primary" Disabled="@(!CanManageNotes())" OnClick="() => ShowNoteDialog(NoteAction.Create)" title="Create note" aria-label="Create note" />
+                <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" Disabled="@(!CanManageNotes())" OnClick="ReloadNotesAsync" title="Refresh notes" aria-label="Refresh notes" />
+            </div>
+            <div class="pm-explorer-tabs">
+                <MudButton FullWidth="true" Size="Size.Small" StartIcon="@Icons.Material.Filled.FolderOpen" Variant="@(!_showSearch ? Variant.Filled : Variant.Text)" Color="@(!_showSearch ? Color.Primary : Color.Default)" Disabled="@_busy" OnClick="() => SetExplorerTab(false)" aria-pressed="@(!_showSearch ? "true" : "false")">Notes</MudButton>
+                <MudButton FullWidth="true" Size="Size.Small" StartIcon="@Icons.Material.Filled.Search" Variant="@(_showSearch ? Variant.Filled : Variant.Text)" Color="@(_showSearch ? Color.Primary : Color.Default)" Disabled="@(!CanManageNotes())" OnClick="() => SetExplorerTab(true)" aria-pressed="@(_showSearch ? "true" : "false")">Search</MudButton>
+            </div>
+            <div class="pm-explorer-body">
+                @if (_showSearch && _selected is { Status: ProjectStatus.Active, DeletionPending: false })
+                {
+                    <MudStack Spacing="2">
+                        <MudText Typo="Typo.caption">Search saved notes. Literal text, case-insensitive. Pages reflect current stored content.</MudText>
+                        <form class="pm-search-input" @onsubmit="() => SearchProjectAsync(0)" @onsubmit:preventDefault="true">
+                            <MudTextField T="string" Value="@_searchQuery" ValueChanged="SetSearchQuery" Label="Search text" Margin="Margin.Dense" Immediate="true" MaxLength="@SearchRequest.MaximumPatternLength" Disabled="@_busy" Variant="Variant.Outlined" Class="flex-grow-1" />
+                            <MudIconButton Icon="@Icons.Material.Filled.Search" ButtonType="ButtonType.Submit" Color="Color.Primary" Variant="Variant.Filled" Disabled="@(!CanSearchProject())" title="Search project (Enter)" aria-label="Search project" />
+                        </form>
+                        @if (_busy)
+                        {
+                            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+                        }
+                        @if (_searchPage is { } page)
+                        {
+                            <MudText Typo="Typo.caption">Page @(page.Offset / page.Limit + 1) · @(page.Matches.Length) matching lines on this page</MudText>
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" Disabled="@(_busy || page.Offset == 0)" OnClick="PreviousSearchPageAsync" title="Previous search page" aria-label="Previous search page" />
+                                <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" Disabled="@(_busy || !page.HasMore || page.Offset + page.Limit > SearchRequest.MaximumOffset)" OnClick="NextSearchPageAsync" title="Next search page" aria-label="Next search page" />
+                            </MudStack>
+                            @if (page.Matches.Length == 0)
+                            {
+                                <MudText Typo="Typo.body2">No matches on this page.</MudText>
+                            }
+                            else
+                            {
+                                <div class="pm-search-results">
+                                    <MudStack Spacing="2">
+                                        @foreach (var group in page.Matches.GroupBy(hit => hit.Path, StringComparer.Ordinal))
+                                        {
+                                            <div class="pm-wrap">
+                                                <MudText Typo="Typo.subtitle2">@group.Key</MudText>
+                                            </div>
+                                            @foreach (var hit in group)
+                                            {
+                                                <SearchHitRow @key="hit" Line="@hit.Line" Parts="@SearchExcerpt(hit)" Truncated="@hit.ExcerptTruncated" Disabled="@_busy" OnOpen="() => OpenSearchHitAsync(hit)" />
+                                            }
+                                            <MudDivider />
+                                        }
+                                    </MudStack>
+                                </div>
+                            }
+                        }
+                    </MudStack>
+                }
+                else
+                {
+                    @if (_selected is { Status: ProjectStatus.Active, DeletionPending: false })
+                    {
+                        <MudTextField T="string" Value="@_noteFilter" ValueChanged="SetNoteFilter" Label="Filter notes by path" Margin="Margin.Dense" Immediate="true" Clearable="true" MaxLength="1024" Disabled="@_busy" Variant="Variant.Outlined" />
+                    }
+                    @if (_selected is null)
+                    {
+                        <MudText Typo="Typo.body2">Select a project.</MudText>
+                    }
+                    else if (_selected.DeletionPending || _selected.Status != ProjectStatus.Active)
+                    {
+                        <MudText Typo="Typo.body2">Notes are unavailable while the project is blocked or archived.</MudText>
+                    }
+                    else if (_tree.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2">@(_notePaths.Length == 0 ? "No notes found." : "No notes match the filter.")</MudText>
+                    }
+                    else
+                    {
+                        <MudTreeView T="NoteTreeNode" @key="_selected.MemoryProjectId" ReadOnly="true" Dense="true" Hover="true" ExpandOnClick="true" Disabled="@_busy">
+                            <NoteTree Nodes="_tree" SelectedPath="@_loadedPath" Disabled="@_busy" OnOpen="OpenNoteAsync" />
+                        </MudTreeView>
+                    }
+                }
+            </div>
+        </nav>
+        <section class="pm-content" aria-label="Note editor">
+            <div class="pm-editor-toolbar">
+                <div class="pm-note-title" title="@(_loadedPath ?? "No note selected")">
+                    <MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Small" Color="Color.Primary" />
+                    <span>@(_loadedPath ?? "No note selected")</span>
+                </div>
+                <MudSpacer />
+                <MudIconButton Icon="@Icons.Material.Filled.Search" Size="Size.Small" Disabled="@(!CanManageLoadedNote())" OnClick="ShowEditorFindAsync" title="Find in note (Ctrl+F)" aria-label="Find in note" />
+                <MudMenu Icon="@Icons.Material.Filled.MoreVert" AriaLabel="Note actions" title="Note actions" Dense="true" Disabled="@(!CanManageLoadedNote())">
+                    <MudMenuItem Icon="@Icons.Material.Filled.Edit" OnClick="() => ShowNoteDialog(NoteAction.Rename)">Rename</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Filled.DriveFileMove" OnClick="() => ShowNoteDialog(NoteAction.Move)">Move</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Filled.Refresh" OnClick="ReloadNoteAsync">Reload</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error" OnClick="() => ShowNoteDialog(NoteAction.Delete)">Delete</MudMenuItem>
+                </MudMenu>
+                <MudIconButton Icon="@Icons.Material.Filled.Save" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanManageLoadedNote())" OnClick="SaveAsync" title="Save note" aria-label="Save note" />
+            </div>
+            <div class="pm-mode-bar">
+                <MudIconButton Icon="@Icons.Material.Filled.Code" Size="Size.Small" Variant="@(_editorMode == EditorMode.Editor ? Variant.Filled : Variant.Text)" Color="@(_editorMode == EditorMode.Editor ? Color.Primary : Color.Default)" Disabled="@(!_ready || _busy)" OnClick="() => SetEditorModeAsync(EditorMode.Editor)" title="Editor" aria-label="Editor view" aria-pressed="@(_editorMode == EditorMode.Editor ? "true" : "false")" />
+                <MudIconButton Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" Variant="@(_editorMode == EditorMode.Preview ? Variant.Filled : Variant.Text)" Color="@(_editorMode == EditorMode.Preview ? Color.Primary : Color.Default)" Disabled="@(!CanManageLoadedNote())" OnClick="() => SetEditorModeAsync(EditorMode.Preview)" title="Preview" aria-label="Preview view" aria-pressed="@(_editorMode == EditorMode.Preview ? "true" : "false")" />
+                <MudIconButton Icon="@Icons.Material.Filled.VerticalSplit" Size="Size.Small" Variant="@(_editorMode == EditorMode.Split ? Variant.Filled : Variant.Text)" Color="@(_editorMode == EditorMode.Split ? Color.Primary : Color.Default)" Disabled="@(!CanManageLoadedNote())" OnClick="() => SetEditorModeAsync(EditorMode.Split)" title="Split view" aria-label="Split view" aria-pressed="@(_editorMode == EditorMode.Split ? "true" : "false")" />
+                <MudSpacer />
+                @if (_editorMode != EditorMode.Editor)
+                {
+                    <MudSwitch T="bool" Value="@_loadExternalImages" ValueChanged="SetExternalImagesAsync" Disabled="@_busy" Size="Size.Small" Label="Load external HTTPS images" title="Allow this note to contact external HTTPS image servers until it is reloaded." />
+                }
+            </div>
+            @* The editor, preview and browser-owned status elements must never be conditionally mounted. *@
+            <div class="pm-editor-layout" data-mode="@_editorMode.ToString().ToLowerInvariant()">
+                <div @ref="_editor" class="pm-editor" aria-label="Markdown note"></div>
+                <div @ref="_preview" class="pm-preview pa-3" aria-label="Markdown preview" tabindex="0">
+                    <div @ref="_previewContent"></div>
+                </div>
+            </div>
+        </section>
+    </div>
+    <footer class="pm-status-bar">
+        <span class="mud-typography mud-typography-caption" @ref="_dirtyStatus" role="status">No note selected</span>
+        <span @ref="_previewStatus" class="mud-typography mud-typography-caption" role="status"></span>
+        <MudSpacer />
+        <span class="mud-typography mud-typography-caption" title="Save explicitly. Changed notes use LF; original BOM and final newline are preserved as applicable.">UTF-8 · Markdown</span>
+    </footer>
+</main>

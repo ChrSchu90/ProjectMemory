@@ -51,6 +51,11 @@ catch (MemoryFileException exception) when (exception.Code == ErrorCode.PatchUna
     Log.Fatal("Patch startup validation failed: cannot execute or validate git. Install Git v{Version} or newer and ensure git is on PATH.", GitPatchService.MinimumGitVersion);
     return 1;
 }
+catch (Exception exception) when (exception is Microsoft.AspNetCore.Connections.AddressInUseException || exception.InnerException is Microsoft.AspNetCore.Connections.AddressInUseException)
+{
+    Log.Fatal("An HTTP listener address is already in use. Check the configured MCP and web administration ports.");
+    return 1;
+}
 catch (Exception exception)
 {
     // Configuration and storage exceptions can contain secrets or absolute host paths.

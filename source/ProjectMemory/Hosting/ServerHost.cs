@@ -18,6 +18,8 @@ using ProjectMemory.Patching;
 using ProjectMemory.Project;
 using ProjectMemory.Tools;
 using ProjectMemory.Search;
+using ProjectMemory.Web;
+using ProjectMemory.Web.Authentication;
 using Serilog.Core;
 using Serilog.Events;
 using Serilog.Sinks.SystemConsole.Themes;
@@ -93,12 +95,22 @@ internal static class ServerHost
             builder.WebHost.UseUrls($"http://{address}:8000");
         }
 
+        // The opt-in topology is immutable until restart, just like the storage configuration.
+        var startupOptions = builder.Configuration.GetSection(ProjectMemoryOptions.SectionName).Get<ProjectMemoryOptions>() ?? new ProjectMemoryOptions();
+        WebListener.Configure(builder, startupOptions);
+        if (startupOptions.EnableWebInterface)
+        {
+            WebAdministrationHost.AddServices(builder.Services, builder.Configuration);
+        }
+
         // Register the configuration section and validate it before accepting requests.
         builder.Services.AddOptions<ProjectMemoryOptions>()
             .Bind(builder.Configuration.GetSection(ProjectMemoryOptions.SectionName))
             .Validate(options => !string.IsNullOrWhiteSpace(options.DataDirectory) && Path.IsPathFullyQualified(options.DataDirectory) && Directory.Exists(options.DataDirectory), "DataDirectory must be an existing absolute directory.")
             .Validate(options => Enum.TryParse<LogEventLevel>(options.LogLevel, true, out var level) && Enum.IsDefined(level), "LogLevel must be a valid log level.")
             .Validate(options => string.IsNullOrEmpty(options.BearerToken) || options.BearerToken.All(c => char.IsAsciiLetterOrDigit(c) || "-._~+/=".Contains(c)), "BearerToken must contain only bearer-token characters.")
+            .Validate(options => !options.EnableWebInterface || options.WebInterfacePort is >= 1 and <= 65535, "WebInterfacePort must be between 1 and 65535.")
+            .Validate(options => !options.EnableWebInterface || AdminSessions.ValidPassword(options.AdminPassword), "AdminPassword must contain 4-256 characters, without control characters, when administration is enabled.")
             .ValidateOnStart();
 
         // Keep the process log-level switch; isolated test hosts receive their own instance.
@@ -158,7 +170,7 @@ internal static class ServerHost
         try
         {
             // Validate configuration and storage before initializing the database.
-            _ = app.Services.GetRequiredService<IOptions<ProjectMemoryOptions>>().Value;
+            var options = app.Services.GetRequiredService<IOptions<ProjectMemoryOptions>>().Value;
             var stopping = app.Lifetime.ApplicationStopping;
             await app.Services.GetRequiredService<RipgrepSearchService>().VerifyBinaryAsync(stopping);
             var patches = app.Services.GetRequiredService<GitPatchService>();
@@ -175,6 +187,11 @@ internal static class ServerHost
             await app.Services.GetRequiredService<ProjectDeletion>().RecoverAsync(inventory, stopping);
 
             // Protect MCP requests and map the private operational and transport endpoints.
+            if (options.EnableWebInterface)
+            {
+                WebAdministrationHost.Map(app, options);
+            }
+
             app.UseMiddleware<OptionalBearerMiddleware>();
             app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
             app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });

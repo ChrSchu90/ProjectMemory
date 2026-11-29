@@ -278,6 +278,17 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         return new MemoryListResult(id, page, offset, limit, entries.Count - offset > limit);
     }
 
+    /// <summary
+    /// >Lists all note addresses in a single bounded scan for the administrative tree.
+    /// </summary>
+    /// <param name="id">The revalidated active project UUID.</param>
+    /// <param name="token">Cancellation during the scan.</param>
+    /// <returns>Exact project-relative Markdown paths.</returns>
+    internal string[] ListAllPaths(Guid id, CancellationToken token)
+    {
+        return Scan(id, string.Empty, token).Select(entry => entry.Path).ToArray();
+    }
+
     /// <summary>Resolves an exact selection using the same managed boundary as listing and reading.</summary>
     /// <param name="id">Revalidated project UUID.</param>
     /// <param name="request">Search selection.</param>

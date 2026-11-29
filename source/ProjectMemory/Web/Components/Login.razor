@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Project Memory - Sign in</title>
+    <link rel="stylesheet" href="/_content/MudBlazor/MudBlazor.min.css" />
+    <link rel="stylesheet" href="/ProjectMemory.styles.css" />
+</head>
+<body>
+    <MudThemeProvider IsDarkMode="true" ObserveSystemDarkModeChange="false" />
+    <main class="pm-login d-flex align-center">
+        <MudContainer MaxWidth="MaxWidth.ExtraSmall" Class="py-4">
+            <MudPaper Class="pa-6" Elevation="0" Outlined="true">
+                <MudStack Spacing="3">
+                    <MudText Typo="Typo.h4">Project Memory</MudText>
+                    <MudText Typo="Typo.subtitle1">Administration</MudText>
+                    @if (IsHttps)
+                    {
+                        <MudText Typo="Typo.body2">Use only the private HTTPS address provided by your administrator.</MudText>
+                    }
+                    else
+                    {
+                        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined">This HTTP connection is not encrypted. Use only on a trusted local connection or configure a private HTTPS reverse proxy.</MudAlert>
+                    }
+                    @if (SignInFailed)
+                    {
+                        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" role="alert">Sign-in failed.</MudAlert>
+                    }
+                    <form method="post" action="/login" data-enhance="false">
+                        <input type="hidden" name="@AntiforgeryFieldName" value="@AntiforgeryToken" />
+                        @* The password must be submitted by an ordinary HTTP request, without an interactive circuit. *@
+                        <MudStack Spacing="3">
+                            <label for="password">Admin password</label>
+                            <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256" class="pm-login-password pa-3" />
+                            <MudButton ButtonType="ButtonType.Submit" Color="Color.Primary" Variant="Variant.Filled" FullWidth="true" Ripple="false">Sign in</MudButton>
+                        </MudStack>
+                    </form>
+                </MudStack>
+            </MudPaper>
+        </MudContainer>
+    </main>
+</body>
+</html>

@@ -1,0 +1,9 @@
+<div class="pm-binding-row">
+    <div class="pm-binding-label">
+        <code>@ContextId</code>
+        <MudText Typo="Typo.caption">@(Active ? "Active" : "Inactive")</MudText>
+    </div>
+    <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" Disabled="@Disabled" OnClick="() => OnCopy.InvokeAsync()" title="Copy context ID" aria-label="Copy context ID" />
+    <MudIconButton Icon="@Icons.Material.Filled.RemoveCircleOutline" Size="Size.Small" Color="Color.Error" Disabled="@(Disabled || !CanRemove)" OnClick="() => OnRemove.InvokeAsync()" title="Remove binding" aria-label="Remove binding" />
+</div>
+<MudDivider />

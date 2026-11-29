@@ -7,6 +7,7 @@ using ProjectMemory.Database;
 using ProjectMemory.MemoryFiles;
 using ProjectMemory.Project;
 using ProjectMemory.Routing;
+using ProjectMemory.Search;
 using System.IO;
 using System.Threading.Tasks;
 using System;
@@ -80,6 +81,8 @@ internal sealed class DatabaseFixture(string root, ServiceProvider services) : I
         collection.AddSingleton<ProjectManager>();
         collection.AddSingleton<MemoryFileStore>();
         collection.AddSingleton<ProjectDeletion>();
+        collection.AddSingleton<MemoryManager>();
+        collection.AddSingleton<RipgrepSearchService>();
         var services = collection.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
 
         var fixture = new DatabaseFixture(root, services);

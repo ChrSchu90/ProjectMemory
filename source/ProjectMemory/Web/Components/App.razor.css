@@ -1,0 +1,22 @@
+body {
+    margin: 0;
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color-scheme: dark;
+    color: var(--mud-palette-text-primary, #e5e7eb);
+    background: var(--mud-palette-background, #17171f);
+}
+
+body:has(.pm-workspace[data-theme="light"]) {
+    color-scheme: light;
+}
+
+@media (max-height: 480px) {
+    body {
+        min-height: 480px;
+        overflow: auto;
+    }
+}

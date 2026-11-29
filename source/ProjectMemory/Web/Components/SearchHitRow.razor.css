@@ -1,0 +1,21 @@
+.pm-search-hit {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    max-width: 100%;
+    text-align: left;
+    text-transform: none;
+    overflow-wrap: anywhere;
+}
+
+.pm-search-excerpt {
+    white-space: pre-wrap;
+    font-family: monospace;
+    max-width: 100%;
+}
+
+.pm-search-excerpt mark {
+    background-color: var(--mud-palette-warning);
+    color: var(--mud-palette-warning-text);
+}

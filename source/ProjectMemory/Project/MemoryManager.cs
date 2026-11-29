@@ -41,7 +41,9 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     /// <param name="token">Cancellation before file access.</param>
     /// <returns>The operation result or a closed routing error.</returns>
     internal Task<AdministrationResponse<T>> RunAsync<T>(string context, Func<Guid, T> operation, CancellationToken token) where T : class
-        => RunOperationAsync(context, id => Task.FromResult(operation(id)), token);
+    {
+        return RunOperationAsync(context, id => Task.FromResult(operation(id)), token);
+    }
 
     /// <summary>
     /// Revalidates the route and retains shared admission until the asynchronous read finishes.
@@ -51,7 +53,9 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     /// <param name="token">Cancellation during routing or admission.</param>
     /// <returns>The versioned operation result.</returns>
     internal Task<AdministrationResponse<T>> RunOperationAsync<T>(string context, Func<Guid, Task<T>> operation, CancellationToken token) where T : class
-        => RunCoreAsync(context, ProjectAccess.Read, null, operation, token);
+    {
+        return RunCoreAsync(context, ProjectAccess.Read, null, operation, token);
+    }
 
     /// <summary>
     /// Pins a mutation to the expected project while retaining exact context routing and exclusive admission.
@@ -62,7 +66,9 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     /// <param name="token">Cancellation during routing, admission or mutation.</param>
     /// <returns>The versioned mutation result or a closed validation or routing error.</returns>
     internal Task<AdministrationResponse<T>> RunWriteAsync<T>(string context, string expectedProjectId, Func<Guid, T> operation, CancellationToken token) where T : class
-        => RunWriteOperationAsync(context, expectedProjectId, id => Task.FromResult(operation(id)), token);
+    {
+        return RunWriteOperationAsync(context, expectedProjectId, id => Task.FromResult(operation(id)), token);
+    }
 
     /// <summary>
     /// Retains exclusive project admission until an asynchronous mutation has finished.
@@ -84,7 +90,40 @@ internal sealed class MemoryManager(ProjectManager projects, ProjectLocks locks,
     /// </summary>
     /// <param name="value">The required expected hash.</param>
     /// <returns>Whether the input contains exactly 64 ASCII hex digits.</returns>
-    internal static bool ValidHash(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigit);
+    internal static bool ValidHash(string value)
+    {
+        return value.Length == 64 && value.All(char.IsAsciiHexDigit);
+    }
+
+    /// <summary>
+    /// Performs an explicitly selected note operation under the shared project admission and lifecycle guard.
+    /// </summary>
+    /// <typeparam name="T">The operation result type.</typeparam>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="access">Shared read or exclusive write.</param>
+    /// <param name="operation">The bounded operation on the active project.</param>
+    /// <param name="token">Cancellation during admission or operation.</param>
+    /// <param name="authorize">Optional caller-owned authorization revalidation at admission.</param>
+    /// <returns>The operation response or lifecycle error.</returns>
+    internal Task<AdministrationResponse<T>> RunByIdAsync<T>(Guid id, ProjectAccess access, Func<Guid, T> operation, CancellationToken token, Action? authorize = null) where T : class
+    {
+        return RunOperationByIdAsync(id, access, projectId => Task.FromResult(operation(projectId)), token, authorize);
+    }
+
+    /// <summary>
+    /// Retains the selected active project's admission until an asynchronous note operation finishes.
+    /// </summary>
+    /// <typeparam name="T">The operation result type.</typeparam>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="access">Shared read or exclusive write.</param>
+    /// <param name="operation">The bounded asynchronous operation on the revalidated project.</param>
+    /// <param name="token">Cancellation during admission or execution.</param>
+    /// <param name="authorize">Caller-owned authorization revalidation at admission.</param>
+    /// <returns>The operation response or a lifecycle error.</returns>
+    internal Task<AdministrationResponse<T>> RunOperationByIdAsync<T>(Guid id, ProjectAccess access, Func<Guid, Task<T>> operation, CancellationToken token, Action? authorize = null) where T : class
+    {
+        return projects.RunByIdAsync(id, access, true, async project => AdministrationResponse<T>.Success(await operation(project.MemoryProjectId).ConfigureAwait(false)), token, authorize);
+    }
 
     #endregion
 

@@ -1,0 +1,7 @@
+.pm-tree-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: left;
+    text-transform: none;
+    white-space: normal;
+}

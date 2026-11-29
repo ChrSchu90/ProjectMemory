@@ -110,5 +110,22 @@ public interface IProjectRegistry
     /// <returns>A task containing the project snapshot and change flag, or a missing, blocked or duplicate-name error.</returns>
     Task<RegistryChange<ProjectRouting>> SetProjectNameAsync(Guid projectId, string name, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Reads the full lifecycle state of one explicitly selected project.
+    /// </summary>
+    /// <param name="projectId">The immutable project UUID.</param>
+    /// <param name="cancellationToken">Cancellation of the query.</param>
+    /// <returns>The administrative state, or null if the project no longer exists.</returns>
+    Task<ProjectAdministrationState?> FindAdministrationStateAsync(Guid projectId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lists project inventory with pending deletion distinguished from archive.
+    /// </summary>
+    /// <param name="offset">Number of projects to skip.</param>
+    /// <param name="limit">Maximum number to return.</param>
+    /// <param name="cancellationToken">Cancellation of the query.</param>
+    /// <returns>A bounded page of project snapshots.</returns>
+    Task<IReadOnlyList<ProjectAdministrationState>> ListAdministrationStatesAsync(int offset, int limit, CancellationToken cancellationToken = default);
+
     #endregion
 }

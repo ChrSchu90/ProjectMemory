@@ -1,0 +1,25 @@
+body {
+    margin: 0;
+    color-scheme: dark;
+    color: var(--mud-palette-text-primary, #e5e7eb);
+    background: var(--mud-palette-background, #17171f);
+}
+
+.pm-login {
+    min-height: 100vh;
+}
+
+.pm-login-password {
+    box-sizing: border-box;
+    width: 100%;
+    border: 1px solid var(--mud-palette-lines-inputs);
+    border-radius: var(--mud-default-borderradius);
+    font: inherit;
+    color: var(--mud-palette-text-primary);
+    background: var(--mud-palette-surface);
+}
+
+.pm-login-password:focus {
+    outline: 2px solid var(--mud-palette-primary);
+    outline-offset: 1px;
+}

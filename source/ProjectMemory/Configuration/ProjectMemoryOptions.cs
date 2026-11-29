@@ -48,6 +48,21 @@ public sealed class ProjectMemoryOptions
     /// </summary>
     public string? BearerToken { get; init; }
 
+    /// <summary>
+    /// Gets whether the private administration interface is enabled.
+    /// </summary>
+    public bool EnableWebInterface { get; init; }
+
+    /// <summary>
+    /// Gets the separate administration listener port.
+    /// </summary>
+    public int WebInterfacePort { get; init; } = 8080;
+
+    /// <summary>
+    /// Gets the server-only administration password.
+    /// </summary>
+    public string? AdminPassword { get; init; }
+
     #endregion
 
     #region Public Methods
