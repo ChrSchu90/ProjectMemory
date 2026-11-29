@@ -2,7 +2,6 @@ namespace ProjectMemory.Hosting;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
@@ -84,20 +83,9 @@ internal static class ServerHost
     /// <returns>The initialized application ready to start its listener.</returns>
     public static async Task<WebApplication> CreateAsync(WebApplicationBuilder builder)
     {
-        // Container interfaces are reached through an operator-controlled private port publication.
-        if (string.IsNullOrEmpty(builder.Configuration[WebHostDefaults.ServerUrlsKey])
-            && string.IsNullOrEmpty(builder.Configuration[WebHostDefaults.HttpPortsKey])
-            && string.IsNullOrEmpty(builder.Configuration[WebHostDefaults.HttpsPortsKey])
-            && !builder.Configuration.GetSection("Kestrel:Endpoints").Exists())
-        {
-            var container = builder.Configuration["DOTNET_RUNNING_IN_CONTAINER"];
-            var address = string.Equals(container, "true", StringComparison.OrdinalIgnoreCase) || container == "1" ? "0.0.0.0" : "127.0.0.1";
-            builder.WebHost.UseUrls($"http://{address}:8000");
-        }
-
-        // The opt-in topology is immutable until restart, just like the storage configuration.
+        // The listener topology is immutable until restart, just like the storage configuration.
         var startupOptions = builder.Configuration.GetSection(ProjectMemoryOptions.SectionName).Get<ProjectMemoryOptions>() ?? new ProjectMemoryOptions();
-        WebListener.Configure(builder, startupOptions);
+        ServerListeners.Configure(builder, startupOptions);
         if (startupOptions.EnableWebInterface)
         {
             WebAdministrationHost.AddServices(builder.Services, builder.Configuration);
@@ -109,7 +97,7 @@ internal static class ServerHost
             .Validate(options => !string.IsNullOrWhiteSpace(options.DataDirectory) && Path.IsPathFullyQualified(options.DataDirectory) && Directory.Exists(options.DataDirectory), "DataDirectory must be an existing absolute directory.")
             .Validate(options => Enum.TryParse<LogEventLevel>(options.LogLevel, true, out var level) && Enum.IsDefined(level), "LogLevel must be a valid log level.")
             .Validate(options => string.IsNullOrEmpty(options.BearerToken) || options.BearerToken.All(c => char.IsAsciiLetterOrDigit(c) || "-._~+/=".Contains(c)), "BearerToken must contain only bearer-token characters.")
-            .Validate(options => !options.EnableWebInterface || options.WebInterfacePort is >= 1 and <= 65535, "WebInterfacePort must be between 1 and 65535.")
+            .Validate(options => options.McpUrl == startupOptions.McpUrl && options.WebInterfaceUrl == startupOptions.WebInterfaceUrl && options.EnableWebInterface == startupOptions.EnableWebInterface, "Listener settings changed during startup. Restart the service.")
             .Validate(options => !options.EnableWebInterface || AdminSessions.ValidPassword(options.AdminPassword), "AdminPassword must contain 4-256 characters, without control characters, when administration is enabled.")
             .ValidateOnStart();
 

@@ -5,12 +5,12 @@
       "commandName": "Project",
       "dotnetRunMessages": true,
       "launchBrowser": false,
-      "applicationUrl": "http://localhost:6189",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
         "ProjectMemory__LogLevel": "Debug",
+        "ProjectMemory__McpUrl": "http://0.0.0.0:6189",
         "ProjectMemory__EnableWebInterface": "true",
-        "ProjectMemory__WebInterfacePort": "6190",
+        "ProjectMemory__WebInterfaceUrl": "http://127.0.0.1:6190",
         "ProjectMemory__AdminPassword": "debug",
         "ProjectMemory__DataDirectory": "/tmp/project-memory/data"
       }

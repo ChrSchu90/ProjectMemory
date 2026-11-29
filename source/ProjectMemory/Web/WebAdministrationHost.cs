@@ -79,7 +79,7 @@ internal static class WebAdministrationHost
                 OnValidatePrincipal = context =>
                 {
                     var requestServices = context.HttpContext.RequestServices;
-                    var port = requestServices.GetRequiredService<IOptions<ProjectMemoryOptions>>().Value.WebInterfacePort;
+                    var port = new Uri(requestServices.GetRequiredService<IOptions<ProjectMemoryOptions>>().Value.WebInterfaceUrl).Port;
                     if (context.HttpContext.Connection.LocalPort != port || !requestServices.GetRequiredService<AdminSessions>().IsValid(context.Principal!))
                     {
                         context.RejectPrincipal();
@@ -112,13 +112,14 @@ internal static class WebAdministrationHost
     /// <param name="options">Validated startup options.</param>
     internal static void Map(WebApplication app, ProjectMemoryOptions options)
     {
+        var webPort = new Uri(options.WebInterfaceUrl).Port;
         // Never apply administration-specific forwarding rules to MCP requests.
-        app.UseWhen(context => context.Connection.LocalPort == options.WebInterfacePort,
+        app.UseWhen(context => context.Connection.LocalPort == webPort,
             branch => branch.UseForwardedHeaders(app.Services.GetRequiredService<ForwardedHeadersOptions>()));
         app.Use(async (context, next) =>
         {
-            var web = context.Connection.LocalPort == options.WebInterfacePort;
-            if (!WebRequestBoundary.IsAllowed(context.Connection.LocalPort, options.WebInterfacePort, context.Request.Path))
+            var web = context.Connection.LocalPort == webPort;
+            if (!WebRequestBoundary.IsAllowed(context.Connection.LocalPort, webPort, context.Request.Path))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
@@ -143,7 +144,7 @@ internal static class WebAdministrationHost
         app.UseAuthentication();
         app.Use(async (context, next) =>
         {
-            if (context.Connection.LocalPort == options.WebInterfacePort && !WebRequestBoundary.IsAnonymousRequest(context.Request)
+            if (context.Connection.LocalPort == webPort && !WebRequestBoundary.IsAnonymousRequest(context.Request)
                 && !context.RequestServices.GetRequiredService<AdminSessions>().IsValid(context.User))
             {
                 if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path == "/")

@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Configuration;
+using ProjectMemory.Hosting;
 using ProjectMemory.Web;
 using ProjectMemory.Web.Authentication;
 using System;
@@ -51,39 +52,103 @@ public sealed class WebSecurityTests
     #region Tests
 
     /// <summary>
-    /// Verifies that web configuration is disabled by default and preserves explicit MCP addresses.
+    /// Verifies that the web listener is opt-in and both listeners use their application-owned URLs.
     /// </summary>
+    /// <param name="enabled">Whether the administration listener is enabled.</param>
+    /// <param name="expected">The expected HTTP listener addresses.</param>
     [TestMethod]
-    public void ListenerIsOptInAndUsesConfiguredPort()
+    [DataRow(false, "http://0.0.0.0:9000")]
+    [DataRow(true, "http://0.0.0.0:9000;http://127.0.0.1:8081")]
+    public void ListenerIsOptInAndUsesConfiguredUrls(bool enabled, string expected)
     {
-        var builder = CreateBuilder(new() { ["urls"] = "http://127.0.0.1:9000", ["DOTNET_RUNNING_IN_CONTAINER"] = "false" });
-        WebListener.Configure(builder, new ProjectMemoryOptions());
-        Assert.AreEqual("http://127.0.0.1:9000", builder.Configuration["urls"]);
-        WebListener.Configure(builder, new ProjectMemoryOptions { EnableWebInterface = true, WebInterfacePort = 8081 });
-        Assert.AreEqual("http://127.0.0.1:9000;http://127.0.0.1:8081", builder.Configuration["urls"]);
+        var builder = CreateBuilder(new() { ["urls"] = "http://127.0.0.1:9999", ["DOTNET_RUNNING_IN_CONTAINER"] = "true" });
+        ServerListeners.Configure(builder, new ProjectMemoryOptions { McpUrl = "http://0.0.0.0:9000", EnableWebInterface = enabled, WebInterfaceUrl = "http://127.0.0.1:8081/" });
+        Assert.AreEqual(expected, builder.Configuration["urls"]);
     }
 
     /// <summary>
-    /// Verifies that an explicit Kestrel endpoint is preserved and a distinct endpoint is added.
+    /// Verifies that conflicting Kestrel endpoint configuration is rejected even with the web interface disabled.
     /// </summary>
+    /// <param name="enabled">Whether administration is enabled.</param>
     [TestMethod]
-    public void ExplicitKestrelEndpointsArePreserved()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ExplicitKestrelEndpointsAreRejected(bool enabled)
     {
-        var builder = CreateBuilder(new() { ["Kestrel:Endpoints:Transport:Url"] = "http://127.0.0.1:9000", ["DOTNET_RUNNING_IN_CONTAINER"] = "true" });
-        WebListener.Configure(builder, new ProjectMemoryOptions { EnableWebInterface = true });
-        Assert.AreEqual("http://127.0.0.1:9000", builder.Configuration["Kestrel:Endpoints:Transport:Url"]);
-        Assert.AreEqual("http://0.0.0.0:8080", builder.Configuration["Kestrel:Endpoints:ProjectMemoryAdministration:Url"]);
+        var builder = CreateBuilder(new() { ["Kestrel:Endpoints:Transport:Url"] = "http://127.0.0.1:9000" });
+        Assert.Throws<OptionsValidationException>(() => ServerListeners.Configure(builder, new ProjectMemoryOptions { EnableWebInterface = enabled }));
     }
 
     /// <summary>
-    /// Verifies that port collisions and invalid ports fail before startup.
+    /// Verifies that invalid, ambiguous or unsupported listener URLs fail before startup.
+    /// </summary>
+    /// <param name="mcpUrl">The configured MCP base URL.</param>
+    /// <param name="webUrl">The configured web base URL.</param>
+    [TestMethod]
+    [DataRow("", "http://127.0.0.1:8080")]
+    [DataRow("https://127.0.0.1:8000", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:0", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:65536", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000/mcp", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000/MCP", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000/mcp/", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000/a/..", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000?x=1", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000#fragment", "http://127.0.0.1:8080")]
+    [DataRow("http://user:password@127.0.0.1:8000", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000;http://127.0.0.1:8001", "http://127.0.0.1:8080")]
+    [DataRow("http://example.org:8000", "http://127.0.0.1:8080")]
+    [DataRow("http://*:8000", "http://127.0.0.1:8080")]
+    [DataRow("http://127.1:8000", "http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000", "https://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000", "http://127.0.0.1:8080/admin")]
+    [DataRow("http://127.0.0.1:8000", "http://127.0.0.1:8080/mcp")]
+    [DataRow("http://127.0.0.1:8000", "http://127.0.0.1")]
+    [DataRow("http://127.0.0.1:8000", "http://0.0.0.0:8000")]
+    public void InvalidOrConflictingUrlsAreRejected(string mcpUrl, string webUrl)
+    {
+        var builder = CreateBuilder(new());
+        Assert.Throws<OptionsValidationException>(() => ServerListeners.Configure(builder, new ProjectMemoryOptions { McpUrl = mcpUrl, EnableWebInterface = true, WebInterfaceUrl = webUrl }));
+    }
+
+    /// <summary>
+    /// Verifies that explicit ports, localhost, IPv6 and optional trailing slashes remain valid.
+    /// </summary>
+    /// <param name="mcpUrl">The configured MCP base URL.</param>
+    /// <param name="webUrl">The configured web base URL.</param>
+    /// <param name="expected">The expected HTTP listener addresses.</param>
+    [TestMethod]
+    [DataRow("http://localhost:80", "http://127.0.0.1:65535", "http://localhost:80;http://127.0.0.1:65535")]
+    [DataRow("http://[::]:8000/", "http://[::1]:8080", "http://[::]:8000;http://[::1]:8080")]
+    [DataRow("http://127.0.0.1:8000", "http://127.0.0.1:8080", "http://127.0.0.1:8000;http://127.0.0.1:8080")]
+    [DataRow("http://127.0.0.1:8000/", "http://127.0.0.1:8080/", "http://127.0.0.1:8000;http://127.0.0.1:8080")]
+    public void ValidUrlsRetainExplicitBindAddresses(string mcpUrl, string webUrl, string expected)
+    {
+        var builder = CreateBuilder(new());
+        ServerListeners.Configure(builder, new ProjectMemoryOptions { McpUrl = mcpUrl, EnableWebInterface = true, WebInterfaceUrl = webUrl });
+        Assert.AreEqual(expected, builder.Configuration["urls"]);
+    }
+
+    /// <summary>
+    /// Verifies that an inactive web URL does not reserve its port.
     /// </summary>
     [TestMethod]
-    public void InvalidOrConflictingPortIsRejected()
+    public void DisabledWebListenerDoesNotReservePort()
     {
-        var builder = CreateBuilder(new() { ["urls"] = "http://*:8080" });
-        Assert.Throws<OptionsValidationException>(() => WebListener.Configure(builder, new ProjectMemoryOptions { EnableWebInterface = true }));
-        Assert.Throws<OptionsValidationException>(() => WebListener.Configure(builder, new ProjectMemoryOptions { EnableWebInterface = true, WebInterfacePort = 0 }));
+        var builder = CreateBuilder(new());
+        ServerListeners.Configure(builder, new ProjectMemoryOptions { McpUrl = "http://127.0.0.1:8080" });
+        Assert.AreEqual("http://127.0.0.1:8080", builder.Configuration["urls"]);
+    }
+
+    /// <summary>
+    /// Verifies that an invalid configured web URL is rejected even while administration is disabled.
+    /// </summary>
+    [TestMethod]
+    public void DisabledWebListenerStillValidatesUrl()
+    {
+        var builder = CreateBuilder(new());
+        Assert.Throws<OptionsValidationException>(() => ServerListeners.Configure(builder, new ProjectMemoryOptions { WebInterfaceUrl = "https://127.0.0.1:8080" }));
     }
 
     /// <summary>

@@ -219,7 +219,6 @@ public abstract class ServerHostTestBase
             builder.Configuration.Sources.Clear();
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["urls"] = "http://127.0.0.1:0",
                 ["ProjectMemory:DataDirectory"] = root,
                 ["ProjectMemory:BearerToken"] = token,
                 ["ProjectMemory:LogLevel"] = logLevel ?? ProjectMemoryOptions.DefaultLogLevel
@@ -246,6 +245,9 @@ public abstract class ServerHostTestBase
                 var builder = CreateBuilder(root, token, logLevel);
                 configure?.Invoke(builder.Services);
                 app = await ServerHost.CreateAsync(builder);
+                // Only the isolated MCP test fixture may ask Kestrel for an ephemeral port.
+                app.Urls.Clear();
+                app.Urls.Add("http://127.0.0.1:0");
                 await app.StartAsync();
                 return new Fixture(app, root, ownsRoot);
             }
