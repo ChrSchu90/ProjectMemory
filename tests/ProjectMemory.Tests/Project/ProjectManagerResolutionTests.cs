@@ -257,6 +257,9 @@ public sealed class ProjectManagerResolutionTests
         /// <inheritdoc />
         public Task<RegistryChange<ProjectRouting>> SetProjectStatusAsync(Guid projectId, ProjectStatus status, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+        /// <inheritdoc />
+        public Task<RegistryChange<ProjectRouting>> SetProjectNameAsync(Guid projectId, string name, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
         #endregion
 
         #region Private Methods

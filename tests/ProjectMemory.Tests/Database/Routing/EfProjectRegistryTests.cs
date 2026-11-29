@@ -528,6 +528,106 @@ public sealed class EfProjectRegistryTests
     }
 
     /// <summary>
+    /// Verifies that renaming preserves identity, timestamps other than UpdatedAt, status and exact bindings; a no-op leaves UpdatedAt unchanged.
+    /// </summary>
+    /// <returns>A task completing after checking the persisted project and binding snapshots.</returns>
+    [TestMethod]
+    public async Task SetProjectNameAsyncPreservesIdentityAndUpdatesTimestampOnlyOnChange()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var project = await fixture.CreateProjectAsync("original");
+        var id = project.MemoryProjectId;
+        var key = DatabaseFixture.ParseContext("chat:Rename");
+        Assert.IsTrue((await fixture.Registry.BindAsync(key, id)).Changed);
+        Assert.IsTrue((await fixture.Registry.SetProjectStatusAsync(id, ProjectStatus.Archived)).Changed);
+        var previous = DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        await using (var context = fixture.CreateContext())
+        {
+            await context.RoutingProjects.Where(row => row.MemoryProjectId == id).ExecuteUpdateAsync(update => update.SetProperty(row => row.UpdatedAt, previous));
+        }
+
+        async Task<ProjectRoutingEntity> ReadEntityAsync()
+        {
+            await using var context = fixture.CreateContext();
+            return await context.RoutingProjects.AsNoTracking().SingleAsync(row => row.MemoryProjectId == id);
+        }
+
+        var before = await ReadEntityAsync();
+        var change = await fixture.Registry.SetProjectNameAsync(id, "Original");
+        Assert.IsNull(change.Error);
+        Assert.IsTrue(change.Changed);
+        Assert.AreEqual(new ProjectRouting(id, "Original", ProjectStatus.Archived), change.Value);
+        var after = await ReadEntityAsync();
+        Assert.AreEqual(before.Id, after.Id);
+        Assert.AreEqual(before.CreatedAt, after.CreatedAt);
+        Assert.AreEqual("Original", after.MemoryProjectName);
+        Assert.AreEqual(ProjectStatus.Archived, after.Status);
+        Assert.IsTrue(after.UpdatedAt > previous);
+        Assert.AreEqual(id, (await fixture.Registry.FindBindingAsync(key))!.MemoryProjectId);
+        // Persist a known timestamp so the no-op assertion does not depend on clock resolution.
+        await using (var context = fixture.CreateContext())
+        {
+            await context.RoutingProjects.Where(row => row.MemoryProjectId == id).ExecuteUpdateAsync(update => update.SetProperty(row => row.UpdatedAt, previous));
+        }
+
+        var unchanged = await fixture.Registry.SetProjectNameAsync(id, "Original");
+        Assert.IsFalse(unchanged.Changed);
+        Assert.IsNull(unchanged.Error);
+        Assert.AreEqual(change.Value, unchanged.Value);
+        Assert.AreEqual(previous, (await ReadEntityAsync()).UpdatedAt);
+    }
+
+    /// <summary>
+    /// Verifies that duplicate, blocked, unknown and cancelled renames do not modify registry state.
+    /// </summary>
+    /// <returns>A task completing after checking rejected changes and persisted identities.</returns>
+    [TestMethod]
+    public async Task SetProjectNameAsyncRejectsConflictsAndBlockedProjects()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var a = await fixture.CreateProjectAsync("a");
+        var b = await fixture.CreateProjectAsync("b");
+        Assert.AreEqual(RegistryError.AlreadyExists, (await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "b")).Error);
+        Assert.AreEqual(RegistryError.ProjectNotFound, (await fixture.Registry.SetProjectNameAsync(Guid.NewGuid(), "missing")).Error);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "cancelled", cancelled.Token));
+        await using (var context = fixture.CreateContext())
+        {
+            await context.RoutingProjects.Where(row => row.MemoryProjectId == a.MemoryProjectId)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.DeletionPending, true));
+        }
+
+        Assert.AreEqual(RegistryError.ProjectBlocked, (await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "blocked")).Error);
+        Assert.AreEqual(RegistryError.ProjectBlocked, (await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "a")).Error);
+        Assert.AreEqual(a, await fixture.Registry.FindByMemoryProjectIdAsync(a.MemoryProjectId));
+        Assert.AreEqual(b, await fixture.Registry.FindByMemoryProjectIdAsync(b.MemoryProjectId));
+    }
+
+    /// <summary>
+    /// Verifies that simultaneous renames of different projects to the same name cannot both succeed.
+    /// </summary>
+    /// <returns>A task completing after the unique-name race and registry verification.</returns>
+    [TestMethod]
+    public async Task ConcurrentRenamesRespectUniqueName()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var a = await fixture.CreateProjectAsync("a");
+        var b = await fixture.CreateProjectAsync("b");
+        using var gate = new ManualResetEventSlim();
+        var first = Task.Run(async () => { gate.Wait(); return await fixture.Registry.SetProjectNameAsync(a.MemoryProjectId, "shared"); });
+        var second = Task.Run(async () => { gate.Wait(); return await fixture.Registry.SetProjectNameAsync(b.MemoryProjectId, "shared"); });
+        gate.Set();
+        var results = await Task.WhenAll(first, second);
+        Assert.AreEqual(1, results.Count(result => result.Changed));
+        Assert.AreEqual(1, results.Count(result => result.Error == RegistryError.AlreadyExists));
+        var persisted = await fixture.Registry.ListProjectsPageAsync(0, 10);
+        Assert.AreEqual(2, persisted.Count);
+        Assert.AreEqual(1, persisted.Count(project => project.MemoryProjectName == "shared"));
+        Assert.AreEqual(1, persisted.Count(project => project == a || project == b));
+    }
+
+    /// <summary>
     /// Verifies that archiving a project persists the requested lifecycle status.
     /// </summary>
     /// <returns>A task that completes after checking the registry operation.</returns>

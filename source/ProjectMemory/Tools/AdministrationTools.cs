@@ -104,6 +104,23 @@ internal sealed class AdministrationTools(ProjectManager projectManager, Project
     }
 
     /// <summary>
+    /// Renames the selected active or archived project without changing its identity or bindings.
+    /// </summary>
+    /// <param name="project_id">The immutable project UUID in hyphenated form.</param>
+    /// <param name="project_name">The new human-readable project name, never a host storage path.</param>
+    /// <param name="cancellationToken">The token used to cancel admission and the name change.</param>
+    /// <returns>A task containing the renamed project and change flag, or a structured error.</returns>
+    [McpServerTool(Name = "rename_project", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<ProjectRenameResult>))]
+    [Description("Rename the selected active or archived project, preserving its immutable UUID, status, files and bindings. Names are case-sensitive; an existing name returns ALREADY_EXISTS. Obtain explicit user approval.")]
+    public Task<CallToolResult> RenameProjectAsync(
+        [Description("Exact immutable project UUID from project discovery, in hyphenated form.")] string project_id,
+        [Description("New project display name, from 1 through 255 characters."), MinLength(1), MaxLength(255)] string project_name,
+        CancellationToken cancellationToken = default)
+    {
+        return ExecuteAsync(() => projectManager.RenameProjectAsync(project_id, project_name, cancellationToken));
+    }
+
+    /// <summary>
     /// Archives the selected project while preserving its identity and bindings.
     /// </summary>
     /// <param name="project_id">The immutable project UUID in hyphenated form.</param>
@@ -387,6 +404,13 @@ internal sealed record ProjectResult(ProjectDetails Project);
 /// <param name="Project">The project snapshot after archiving or reactivation.</param>
 /// <param name="Changed">Whether the operation changed the persisted lifecycle status.</param>
 internal sealed record ProjectStatusResult(ProjectDetails Project, bool Changed);
+
+/// <summary>
+/// Contains a project name change result.
+/// </summary>
+/// <param name="Project">The project snapshot after the rename.</param>
+/// <param name="Changed">Whether the operation changed the persisted display name.</param>
+internal sealed record ProjectRenameResult(ProjectDetails Project, bool Changed);
 
 /// <summary>
 /// Contains a bounded project page and its pagination metadata.

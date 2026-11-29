@@ -31,7 +31,7 @@ This is an **illustrative documented error shape**, not a recorded invocation. `
 | `PROJECT_BLOCKED` | Project deletion is pending; stop ordinary operations. |
 | `RECOVERY_REQUIRED` | Deletion recovery remains blocked; refer to operator. |
 | `INVALID_ARGUMENT` | Invalid or incompatible tool parameters; correct against the documented schema. For read continuations, use the returned byte offset and the original line range. |
-| `ALREADY_EXISTS` | Creation/name collision; inspect the exact target and reconcile instead of overwriting. |
+| `ALREADY_EXISTS` | Creation, destination-path or project-name collision; inspect the exact target and reconcile instead of overwriting. |
 | `CONFLICT` | Current file hash or state differs; read current state and reconcile before safe retry. |
 | `INVALID_PATH` | Invalid exact project-relative Markdown path; correct deliberately. |
 | `UNSAFE_PATH` | Unsafe storage entry or path; stop and escalate, do not bypass validation. |
@@ -75,11 +75,11 @@ The reason identifies the particular check that refused the operation, not the t
 
 ## Safe recovery patterns
 
-**Hash conflict:** For a full replacement, reread the exact entire note; for a patch, reread all affected text and sufficient context. Stay in the same context and verify that its `project_id` matches the originally intended project. Compare its updated content with the intended revision, merge carefully, obtain a new `content_hash`, and retry only if the combined change is justified. Incompatible decisions or uncertain authority require user input.
+**Hash conflict:** For a full replacement, reread the exact entire note; for a patch, reread all affected text and sufficient context; for a move, reread the source and verify the intended destination remains appropriate. Stay in the same context and verify that its `project_id` matches the originally intended project. Compare its updated content with the intended revision, merge carefully, obtain a new `content_hash`, and retry only if the combined change is justified. Incompatible decisions or uncertain authority require user input.
 
 **Project mismatch:** Stop scoped mutations based on the obsolete route. Verify the intended project with the user or trusted task configuration. A new UUID requires a newly justified operation, not an automatic retry.
 
-**Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/patch/delete failed. Inspect the exact target via `read_memory` or appropriate inventory when possible and verify both the original project UUID and current state. If the binding changed or cannot be resolved, the original mutation outcome remains unknown. Do not blindly repeat a mutation or claim it succeeded.
+**Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/patch/move/delete or project rename failed. Inspect the exact target via `read_memory` or appropriate inventory when possible and verify both the original project UUID and current state. If the binding changed or cannot be resolved, the original mutation outcome remains unknown. For a move, verify both paths and the original UUID/hash. For a project rename, verify the actual display name by UUID using `list_projects`. Do not blindly repeat a mutation or claim it succeeded.
 
 **Unbound/archived context:** Stop scoped memory operations in that context and continue the user's main task without memory if practical. Administrative read-only diagnostics (`resolve_context`, `list_projects`, `list_context_bindings`) may help an operator, but never authorize you to select a different project.
 

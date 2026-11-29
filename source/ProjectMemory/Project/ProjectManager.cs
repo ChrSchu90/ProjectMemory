@@ -40,11 +40,11 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     /// <returns>A task containing the new project or an argument-validation or duplicate-name error.</returns>
     public async Task<AdministrationResponse<ProjectResult>> CreateProjectAsync(string? name, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name.Any(char.IsControl))
+        if (!ValidProjectName(name))
             return AdministrationResponse<ProjectResult>.Failure(ErrorCode.InvalidArgument);
         try
         {
-            var project = await registry.CreateAsync(Guid.NewGuid(), name, ProjectStatus.Active, cancellationToken).ConfigureAwait(false);
+            var project = await registry.CreateAsync(Guid.NewGuid(), name!, ProjectStatus.Active, cancellationToken).ConfigureAwait(false);
             return AdministrationResponse<ProjectResult>.Success(new ProjectResult(Describe(project)));
         }
         catch (ProjectRegistryConflictException)
@@ -92,6 +92,21 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
 
         var rows = await registry.ListBindingsPageAsync(selected, offset, limit + 1, cancellationToken).ConfigureAwait(false);
         return AdministrationResponse<ContextBindingListResult>.Success(new ContextBindingListResult(rows.Take(limit).Select(binding => new ContextBindingDetails(binding.ContextId.ToString(), binding.MemoryProjectId, binding.Status == Status.Active)).ToArray(), offset, limit, rows.Count > limit));
+    }
+
+    /// <summary>
+    /// Renames a project without changing its immutable ID, status, bindings or files.
+    /// </summary>
+    /// <param name="projectId">The immutable project UUID in hyphenated form.</param>
+    /// <param name="name">The new exact display name, subject to the creation name rules.</param>
+    /// <param name="cancellationToken">The token used to cancel admission and the transactional name change.</param>
+    /// <returns>A task containing the project and change flag, or a structured validation or registry error.</returns>
+    public async Task<AdministrationResponse<ProjectRenameResult>> RenameProjectAsync(string? projectId, string? name, CancellationToken cancellationToken = default)
+    {
+        if (!ValidProjectId(projectId, out var id) || !ValidProjectName(name))
+            return AdministrationResponse<ProjectRenameResult>.Failure(ErrorCode.InvalidArgument);
+        var change = await locks.RunAsync(id, ProjectAccess.Write, () => registry.SetProjectNameAsync(id, name!, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return change.Error is { } error ? Failure<ProjectRenameResult>(error) : AdministrationResponse<ProjectRenameResult>.Success(new ProjectRenameResult(Describe(change.Value!), change.Changed));
     }
 
     /// <summary>
@@ -180,15 +195,29 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     /// <param name="value">The supplied identifier.</param>
     /// <param name="id">The parsed identifier.</param>
     /// <returns>Whether the identifier is valid.</returns>
-    internal static bool ValidProjectId(string? value, out Guid id) => Guid.TryParseExact(value, "D", out id) && value!.Length == 36 && id != Guid.Empty;
+    internal static bool ValidProjectId(string? value, out Guid id)
+    {
+        return Guid.TryParseExact(value, "D", out id) && value!.Length == 36 && id != Guid.Empty;
+    }
 
     #endregion
 
     #region Private Methods
 
-    private static bool ValidPage(int offset, int limit) => offset >= 0 && limit is >= 1 and <= 200;
+    private static bool ValidProjectName(string? name)
+    {
+        return !string.IsNullOrWhiteSpace(name) && name.Length <= 255 && !name.Any(char.IsControl);
+    }
 
-    private static ProjectDetails Describe(ProjectRouting project) => new(project.MemoryProjectId, project.MemoryProjectName, project.Status);
+    private static bool ValidPage(int offset, int limit)
+    {
+        return offset >= 0 && limit is >= 1 and <= 200;
+    }
+
+    private static ProjectDetails Describe(ProjectRouting project)
+    {
+        return new ProjectDetails(project.MemoryProjectId, project.MemoryProjectName, project.Status);
+    }
 
     private static AdministrationResponse<TData> Failure<TData>(RegistryError error) where TData : class => AdministrationResponse<TData>.Failure(error switch
     {
@@ -196,6 +225,7 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
         RegistryError.ProjectBlocked => ErrorCode.ProjectBlocked,
         RegistryError.ProjectArchived => ErrorCode.ProjectArchived,
         RegistryError.Conflict => ErrorCode.Conflict,
+        RegistryError.AlreadyExists => ErrorCode.AlreadyExists,
         _ => throw new ArgumentOutOfRangeException(nameof(error), error, null)
     });
 

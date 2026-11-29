@@ -23,5 +23,10 @@ public enum RegistryError
     /// <summary>
     /// A durable deletion intent blocks changes to this project.
     /// </summary>
-    ProjectBlocked
+    ProjectBlocked,
+
+    /// <summary>
+    /// The requested project name is already assigned to another project.
+    /// </summary>
+    AlreadyExists
 }

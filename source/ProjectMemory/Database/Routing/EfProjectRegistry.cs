@@ -232,6 +232,38 @@ internal sealed class EfProjectRegistry : IProjectRegistry
         return new(new ProjectRouting(project.MemoryProjectId, project.MemoryProjectName, project.Status), changed);
     }
 
+    /// <inheritdoc />
+    public async Task<RegistryChange<ProjectRouting>> SetProjectNameAsync(Guid projectId, string name, CancellationToken cancellationToken = default)
+    {
+        if (projectId == Guid.Empty)
+            throw new ArgumentException("A project identifier is required.", nameof(projectId));
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        await using var context = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var project = await context.RoutingProjects.SingleOrDefaultAsync(item => item.MemoryProjectId == projectId, cancellationToken).ConfigureAwait(false);
+        if (project is null)
+            return new(null, Error: RegistryError.ProjectNotFound);
+        if (project.DeletionPending)
+            return new(null, Error: RegistryError.ProjectBlocked);
+        var changed = !string.Equals(project.MemoryProjectName, name, StringComparison.Ordinal);
+        if (changed)
+        {
+            project.MemoryProjectName = name;
+            project.UpdatedAt = DateTimeOffset.UtcNow;
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+            {
+                return new(null, Error: RegistryError.AlreadyExists);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new(new ProjectRouting(project.MemoryProjectId, project.MemoryProjectName, project.Status), changed);
+    }
+
     #endregion
 
     #region Private Methods

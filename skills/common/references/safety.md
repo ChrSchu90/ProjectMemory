@@ -22,8 +22,9 @@ Server-side CAS (`expected_content_hash`) guards against lost concurrent file up
 
 Obtain specific user authorization before:
 
+- `move_memory`: moving or renaming the named file to the approved exact destination.
 - `delete_memory`: deletion of the named exact file.
-- Creating, archiving, reactivating, or deleting projects: `create_project`, `archive_project`, `reactivate_project`, `delete_project`.
+- Creating, renaming, archiving, reactivating, or deleting projects: `create_project`, `rename_project`, `archive_project`, `reactivate_project`, `delete_project`.
 - Binding or unbinding contexts: `bind_context`, `unbind_context`.
 - Broad restructuring, moving or removing significant content, bulk translation, or changing an established architectural/project decision.
 

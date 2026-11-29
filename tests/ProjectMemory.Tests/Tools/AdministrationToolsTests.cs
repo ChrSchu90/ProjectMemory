@@ -135,6 +135,47 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
     }
 
     /// <summary>
+    /// Verifies that project renames use the creation validation rules and preserve the exact UUID, bindings and lifecycle state.
+    /// </summary>
+    /// <returns>A task completing after verifying the MCP rename responses and retained project state.</returns>
+    [TestMethod]
+    public async Task RenameProjectPreservesIdentityAndValidatesName()
+    {
+        await using var host = await Fixture.StartAsync();
+        using var client = host.CreateClient();
+        var id = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "original" }));
+        var other = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "occupied" }));
+        const string context = "chat:Rename";
+        await CallToolAsync(client, "bind_context", new { context_id = context, project_id = id });
+        foreach (var invalid in new[] { "", "  ", "control\nname", new string('a', 256) })
+        {
+            await CallToolAsync(client, "rename_project", new { project_id = id, project_name = invalid }, error: "INVALID_ARGUMENT");
+        }
+
+        await CallToolAsync(client, "rename_project", new { project_id = "invalid", project_name = "valid" }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "rename_project", new { project_id = Guid.NewGuid().ToString(), project_name = "valid" }, error: "PROJECT_NOT_FOUND");
+        await CallToolAsync(client, "rename_project", new { project_id = id, project_name = "occupied" }, error: "ALREADY_EXISTS");
+        var resolved = await CallToolAsync(client, "resolve_context", new { context_id = context });
+        Assert.AreEqual("original", resolved.GetProperty("data").GetProperty("project_name").GetString());
+        await CallToolAsync(client, "archive_project", new { project_id = id });
+        var renamed = await CallToolAsync(client, "rename_project", new { project_id = id, project_name = "Original" });
+        Assert.AreEqual(id, ProjectId(renamed));
+        Assert.IsTrue(renamed.GetProperty("data").GetProperty("changed").GetBoolean());
+        Assert.AreEqual("Original", renamed.GetProperty("data").GetProperty("project").GetProperty("project_name").GetString());
+        Assert.AreEqual("archived", renamed.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
+        var unchanged = await CallToolAsync(client, "rename_project", new { project_id = id, project_name = "Original" });
+        Assert.IsFalse(unchanged.GetProperty("data").GetProperty("changed").GetBoolean());
+        await CallToolAsync(client, "resolve_context", new { context_id = context }, error: "PROJECT_ARCHIVED");
+        await CallToolAsync(client, "reactivate_project", new { project_id = id });
+        resolved = await CallToolAsync(client, "resolve_context", new { context_id = context });
+        Assert.AreEqual(id, ResolvedId(resolved));
+        Assert.AreEqual("Original", resolved.GetProperty("data").GetProperty("project_name").GetString());
+        var projects = await CallToolAsync(client, "list_projects", new { });
+        var untouched = projects.GetProperty("data").GetProperty("projects").EnumerateArray().Single(item => item.GetProperty("project_id").GetString() == other);
+        Assert.AreEqual("occupied", untouched.GetProperty("project_name").GetString());
+    }
+
+    /// <summary>
     /// Verifies that incomplete bind and unbind requests leave the existing active binding with its original owner.
     /// </summary>
     /// <returns>A task that completes after verifying the stored binding after each rejected request.</returns>

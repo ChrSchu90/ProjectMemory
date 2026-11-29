@@ -3,14 +3,14 @@
 ## Contents
 
 - [Envelope and transport](#envelope-and-transport)
-- [Seven project-scoped memory tools](#seven-project-scoped-memory-tools)
-- [Nine administrative tools](#nine-administrative-tools)
+- [Eight project-scoped memory tools](#eight-project-scoped-memory-tools)
+- [Ten administrative tools](#ten-administrative-tools)
 - [Result payloads](#result-payloads)
 - [Use restrictions](#use-restrictions)
 
 ## Envelope and transport
 
-The current .NET service exposes **exactly 16 public MCP tools**: 7 memory tools and 9 administrative tools. It uses a versioned structured application envelope, serialized with snake_case fields, and a matching JSON text fallback:
+The current .NET service exposes **exactly 18 public MCP tools**: 8 memory tools and 10 administrative tools. It uses a versioned structured application envelope, serialized with snake_case fields, and a matching JSON text fallback:
 
 ```json
 {
@@ -25,9 +25,9 @@ The object above illustrates the **shape**, not a recorded invocation. On failur
 
 Input objects are closed; do not send unknown fields, legacy parameters, or raw CLI flags. Tool discovery in a connected client is authoritative at runtime. Identify the configured Project Memory connection and match the operation to its actual exposed tool name and input schema. Namespaces, display names and prefixes may differ across agents; do not hardcode a prefix or use a same-named tool from another server. Use the arguments as specified by that client schema. If a required operation or compatible schema is unavailable, explain the limitation rather than inventing an invocation.
 
-## Seven project-scoped memory tools
+## Eight project-scoped memory tools
 
-All seven require the same exact, already bound `context_id` for the active project. Every successful memory result includes the revalidated `data.project_id`. Mutations additionally require `expected_project_id`, the nonempty hyphenated UUID previously obtained in that context. It is a precondition, not a replacement for context routing. A different active project returns `PROJECT_MISMATCH` before file access; stop and verify the intended target instead of retrying with the new UUID.
+All eight require the same exact, already bound `context_id` for the active project. Every successful memory result includes the revalidated `data.project_id`. Mutations additionally require `expected_project_id`, the nonempty hyphenated UUID previously obtained in that context. It is a precondition, not a replacement for context routing. A different active project returns `PROJECT_MISMATCH` before file access; stop and verify the intended target instead of retrying with the new UUID.
 
 | Tool | Required inputs | Supported optional inputs | Purpose |
 | --- | --- | --- | --- |
@@ -37,6 +37,7 @@ All seven require the same exact, already bound `context_id` for the active proj
 | `create_memory` | `context_id`, `expected_project_id`, `path`, `content` | None | Exclusively create an absent Markdown file. |
 | `update_memory` | `context_id`, `expected_project_id`, `expected_content_hash`, `path`, `content` | None | Replace the **entire** file using SHA-256 CAS. |
 | `patch_memory` | `context_id`, `expected_project_id`, `expected_content_hash`, `path`, `patch` | None | Apply a Git unified diff to one existing note using SHA-256 CAS. |
+| `move_memory` | `context_id`, `expected_project_id`, `expected_content_hash`, `path`, `new_path` | None | Move one existing note within the same project without overwriting; explicit approval required. |
 | `delete_memory` | `context_id`, `expected_project_id`, `expected_content_hash`, `path` | None | Delete only the named file using SHA-256 CAS; requires user approval. |
 
 `path` is an exact project-relative, forward-slash-separated `.md` path, not a UUID, title, permalink, host path, or absolute project root. File paths have at most 16 components and 1,024 UTF-8 bytes overall; individual components have additional restrictions. New and replacement Markdown content is at most 1,048,576 UTF-8 bytes and must not contain NUL (U+0000) characters. The expected hash is the complete raw file's SHA-256 digest, exactly 64 hexadecimal digits; use the returned hash rather than re-encoding or hashing a trimmed excerpt.
@@ -46,6 +47,10 @@ For `list_memories`, handle the `has_more` flag by following pages as needed, re
 ### Targeted patch input
 
 `patch` is an ordinary Git unified diff string (at most 2,097,152 UTF-8 bytes), not a command or a list of options. Git checks applicability and reports the operation scope before it applies the same diff to a private copy. The server requires one exact existing Markdown file, a text-only modification and no special-operation summary. Both full Git diffs and ordinary abbreviated diffs are supported when Git reports that scope. Use the full `diff --git` header when emptying a note; the file remains present. File creation, deletion, rename, copy, mode changes and binary patches are not supported. Git's normal context matching and hunk relocation apply; do not rely on line numbers alone. Supply sufficient unambiguous context and use the whole-file hash from a read of the original affected text. The resulting bytes must be valid UTF-8 without NUL and at most 1,048,576 bytes. A byte-identical result succeeds with the same hash. See [Note operations](notes.md) for the workflow and [Errors](errors.md) for bounded patch diagnostics.
+
+### Note moves
+
+`new_path` follows the same exact path rules as `path`. `move_memory` preserves the whole raw content and hash, creates missing destination folders and leaves empty source folders in place. The destination must be free, except that identical exact source and destination paths succeed without a change after validation and CAS. Case-only renames are permitted only on case-sensitive paths where the destination is absent; case aliases are rejected. The returned `path` is the destination. No cross-project move, overwrite, folder move, content conversion or automatic Markdown link repair is supported. See [Note operations](notes.md) for approval and recovery.
 
 ### Read extents and optional pagination
 
@@ -58,12 +63,13 @@ Every successful read includes the whole-file `content_hash`, `total_bytes` (ori
 
 For continuation, keep the exact context, path and original line selection; use the returned `next_byte_offset` as `byte_offset`. Choose a smaller `max_bytes` if a client truncates the response. Each call reads the current file, not a server-side snapshot. Require the same project UUID, path, hash and total byte size, with no gaps or overlaps. For a full-file update, prefer an untruncated default read or assemble every byte from offset zero through `total_bytes`. See [Note operations](notes.md) for safe recovery and completeness checks.
 
-## Nine administrative tools
+## Ten administrative tools
 
 | Tool | Required inputs | Supported optional inputs | Effect / approval |
 | --- | --- | --- | --- |
 | `list_projects` | None | `offset=0`, `limit=50` | Read-only active/archived project inventory. |
 | `create_project` | `project_name` | None | Creates an active project with a server-issued UUID; explicit approval required. |
+| `rename_project` | `project_id`, `project_name` | None | Changes only the exact display name of an active or archived project; explicit approval required. |
 | `archive_project` | `project_id` | None | Archives a project, preserving files/bindings; explicit approval required. |
 | `reactivate_project` | `project_id` | None | Reactivates an archived project; explicit approval required. |
 | `delete_project` | `project_id` | None | **Single-call, permanently destructive** project deletion; specific explicit approval required. |
@@ -72,9 +78,9 @@ For continuation, keep the exact context, path and original line selection; use 
 | `bind_context` | `context_id`, `project_id` | None | Explicitly binds/affirms one key to an active project; approval required. |
 | `unbind_context` | `context_id` | None | Removes one exact binding, preserving its project; approval required. |
 
-`project_id` is a server-issued immutable UUID in hyphenated form. `project_name` is a display name of 1-255 characters, not a host path. Paged administration tools accept `limit` 1-200 and nonnegative `offset`.
+`project_id` is a server-issued immutable UUID in hyphenated form. `project_name` is a display name of 1-255 characters, not a host path. `rename_project` uses the same case-sensitive name validation and uniqueness rules as `create_project`; an identical name returns `changed: false`, a name owned by another project returns `ALREADY_EXISTS`, and pending deletion blocks the operation. UUID, bindings, files and lifecycle state are unchanged. Paged administration tools accept `limit` 1-200 and nonnegative `offset`.
 
-**Annotations from the current source:** `update_memory`, `patch_memory`, `delete_memory`, `unbind_context`, and `delete_project` are marked `Destructive = true`; `delete_project` has **no second server-side confirmation challenge** and the client may not show a dialog. Other project lifecycle and binding modifications are not marked destructive by the MCP tool but still require explicit user authorization under this skill's policy. Never treat an annotation as the only authorization rule.
+**Annotations from the current source:** `update_memory`, `patch_memory`, `move_memory`, `delete_memory`, `unbind_context`, and `delete_project` are marked `Destructive = true`; `delete_project` has **no second server-side confirmation challenge** and the client may not show a dialog. Other project lifecycle, rename and binding modifications are not marked destructive by the MCP tool but still require explicit user authorization under this skill's policy. Never treat an annotation as the only authorization rule.
 
 ## Result payloads
 
@@ -82,11 +88,11 @@ The code declares these exact snake_case success field groups:
 
 - `list_memories`: `data.project_id`, `paths` (string array), `offset`, `limit`, `has_more`.
 - `read_memory`: `data.project_id`, `path`, `content_hash`, `content`, `total_bytes`, `byte_offset`, `returned_bytes`, `is_complete`, `next_byte_offset` (integer or null).
-- `create_memory`, `update_memory`, `patch_memory`, `delete_memory`: `data.project_id`, `path`, `content_hash`.
+- `create_memory`, `update_memory`, `patch_memory`, `move_memory`, `delete_memory`: `data.project_id`, `path`, `content_hash`.
 - `search_memories`: `data.project_id`, `view`, `matches`, `files`, `counts`, `context`, `offset`, `limit`, `has_more`, `limited_by_request`. See [Search](search.md) for nested records.
 - `list_projects`: `data.projects`, `offset`, `limit`, `has_more`. Each project has `project_id`, `project_name`, `status` (`active` or `archived`).
 - `create_project`: `data.project`.
-- `archive_project`, `reactivate_project`: `data.project`, `changed`.
+- `rename_project`, `archive_project`, `reactivate_project`: `data.project`, `changed`.
 - `delete_project`: `data.project_id`.
 - `resolve_context`: `data.context_id`, `project_id`, `project_name`.
 - `list_context_bindings`: `data.bindings`, `offset`, `limit`, `has_more`; each binding has `context_id`, `project_id`, `active`.
@@ -101,4 +107,4 @@ The search output contains only the selected projection and uses project-relativ
 - `resolve_context` is diagnostic, not a substitute for trust in the current instructions or a permission grant.
 - Do not provision a project or binding from a missing context without a separately authorized administrative request.
 - Do not assume a client's separate native memory feature is disabled or confuse it with this MCP service.
-- Do not invent other section-edit, move or merge tools, title selectors, alternative checksum inputs, unrestricted file paths, semantic retrieval, or raw ripgrep or Git commands.
+- Do not invent other section-edit, cross-project move or merge tools, title selectors, alternative checksum inputs, unrestricted file paths, semantic retrieval, or raw ripgrep or Git commands.

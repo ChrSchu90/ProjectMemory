@@ -99,5 +99,14 @@ public interface IProjectRegistry
     /// <returns>A task containing the project snapshot and change flag, or a missing-project error.</returns>
     Task<RegistryChange<ProjectRouting>> SetProjectStatusAsync(Guid projectId, ProjectStatus status, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Atomically sets the exact project display name without changing its identity, status or bindings.
+    /// </summary>
+    /// <param name="projectId">The immutable identifier of the project to rename.</param>
+    /// <param name="name">The validated new display name.</param>
+    /// <param name="cancellationToken">The token used to cancel the transactional operation.</param>
+    /// <returns>A task containing the project snapshot and change flag, or a missing, blocked or duplicate-name error.</returns>
+    Task<RegistryChange<ProjectRouting>> SetProjectNameAsync(Guid projectId, string name, CancellationToken cancellationToken = default);
+
     #endregion
 }

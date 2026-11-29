@@ -159,6 +159,38 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     internal string PatchRoot() => DirectoryAt(DataRoot(), ".patch-workspaces", create: true);
 
     /// <summary>
+    /// Moves one existing readable note without replacing another file or changing its bytes.
+    /// </summary>
+    /// <param name="id">The revalidated active project UUID.</param>
+    /// <param name="path">The exact source memory path.</param>
+    /// <param name="newPath">The exact destination memory path in the same project.</param>
+    /// <param name="expected">The source note's required whole-file SHA-256.</param>
+    /// <param name="token">Cancellation before the move.</param>
+    /// <returns>The destination address and unchanged raw hash.</returns>
+    internal MemoryChangeResult Move(Guid id, string path, string newPath, string expected, CancellationToken token)
+    {
+        if (!ValidPath(path) || !ValidPath(newPath))
+            throw new MemoryFileException(ErrorCode.InvalidPath);
+        token.ThrowIfCancellationRequested();
+        var source = MemoryPath(id, path, create: false);
+        var bytes = RequireHash(source, expected);
+        // Unlike replacement, a move preserves even legacy NUL-containing readable notes.
+        RequireValidUtf8(bytes);
+        var result = new MemoryChangeResult(id, newPath, expected.ToLowerInvariant());
+        token.ThrowIfCancellationRequested();
+        if (path == newPath)
+            return result;
+        var destination = MemoryPath(id, newPath, create: true);
+        if (FilePresent(destination))
+            throw new MemoryFileException(ErrorCode.AlreadyExists);
+        token.ThrowIfCancellationRequested();
+        // Exclusive project admission protects the source CAS and destination check.
+        // Preserve the filesystem's move semantics without a copy/delete workflow in the application.
+        File.Move(source, destination, overwrite: false);
+        return result;
+    }
+
+    /// <summary>
     /// Removes only the selected regular file after verifying its entire current hash.
     /// </summary>
     /// <param name="id">The revalidated active project.</param>

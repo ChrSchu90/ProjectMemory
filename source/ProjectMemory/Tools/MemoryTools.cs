@@ -180,6 +180,31 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
         AdministrationTools.ExecuteAsync(() => patches.RunAsync(context_id, expected_project_id, expected_content_hash, path, patch, cancellationToken), logger);
 
     /// <summary>
+    /// Moves one existing Markdown note to a free exact path within its project after verifying the original raw hash.
+    /// </summary>
+    /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
+    /// <param name="expected_project_id">Project UUID from read_memory for the same context and source path; not a project selector.</param>
+    /// <param name="expected_content_hash">Whole-file SHA-256 from read_memory for the source path, as 64 hexadecimal digits.</param>
+    /// <param name="path">Exact slash-separated relative source .md path.</param>
+    /// <param name="new_path">Exact slash-separated relative destination .md path in the same project.</param>
+    /// <param name="cancellationToken">Cancellation before access or move.</param>
+    /// <returns>The versioned result containing the destination path and unchanged hash, with matching JSON text fallback.</returns>
+    [McpServerTool(Name = "move_memory", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryChangeResult>))]
+    [Description("Move or rename one existing Markdown note within the same project using its project UUID and whole-file SHA-256 from read_memory. A full read is not required. Never overwrite a destination; identical paths are a checked no-op. The result has the new path and unchanged hash. Obtain explicit target-specific user approval. Reconcile CONFLICT, stop on PROJECT_MISMATCH, and verify both paths before retrying an uncertain move.")]
+    public Task<CallToolResult> MoveMemoryAsync(
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("Project UUID from read_memory for the same context and source path; not a project selector.")] string expected_project_id,
+        [Description("Whole-file SHA-256 from read_memory for the source path, as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
+        [Description("Exact slash-separated relative source .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
+        [Description("Exact slash-separated relative destination .md path in the same project, up to 16 components and 1024 UTF-8 bytes. Never overwrite an existing note."), MaxLength(1024)] string new_path,
+        CancellationToken cancellationToken = default)
+    {
+        if (!MemoryManager.ValidHash(expected_content_hash))
+            return AdministrationTools.ExecuteAsync(() => Task.FromResult(AdministrationResponse<MemoryChangeResult>.Failure(ErrorCode.InvalidArgument)), logger);
+        return AdministrationTools.ExecuteAsync(() => manager.RunWriteAsync(context_id, expected_project_id, id => storeFiles.Move(id, path, new_path, expected_content_hash, cancellationToken), cancellationToken), logger);
+    }
+
+    /// <summary>
     /// Delete only this Markdown file if the project UUID and current raw bytes match the expected values.
     /// </summary>
     /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
@@ -210,11 +235,11 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
 }
 
 /// <summary>
-/// Describes the published or removed file.
+/// Describes the published, moved or removed file.
 /// </summary>
 /// <param name="ProjectId">The revalidated project UUID.</param>
 /// <param name="Path">The exact project-relative path.</param>
-/// <param name="ContentHash">SHA-256 of the published or removed bytes.</param>
+/// <param name="ContentHash">SHA-256 of the published, moved or removed bytes.</param>
 internal sealed record MemoryChangeResult(Guid ProjectId, string Path, string ContentHash);
 
 /// <summary>

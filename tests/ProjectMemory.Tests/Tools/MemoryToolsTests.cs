@@ -46,6 +46,50 @@ public sealed class MemoryToolsTests : ServerHostTestBase
     #region Tests
 
     /// <summary>
+    /// Verifies that a move requires the original project and hash, preserves both projects on rejection and publishes only the new path on success.
+    /// </summary>
+    /// <returns>A task completing after checking MCP results, routing and unchanged note bytes.</returns>
+    [TestMethod]
+    public async Task MoveMemoryChecksScopeAndHash()
+    {
+        await using var host = await Fixture.StartAsync();
+        using var client = host.CreateClient();
+        var id = await ProjectAsync(client, Context);
+        const string otherContext = "chat:MoveOther";
+        var otherId = await ProjectAsync(client, otherContext);
+        const string content = "\uFEFFmove me\r\nlast";
+        var hash = await CreateAsync(client, Context, id, content);
+        var otherHash = await CreateAsync(client, otherContext, otherId, content);
+        Assert.AreEqual(hash, otherHash);
+        const string destination = "moved/new.md";
+        var arguments = new { context_id = Context, expected_project_id = id, expected_content_hash = hash, path = Note, new_path = destination };
+        await CallToolAsync(client, "move_memory", arguments with { expected_project_id = otherId }, error: "PROJECT_MISMATCH");
+        await CallToolAsync(client, "move_memory", arguments with { expected_content_hash = new string('0', 64) }, error: "CONFLICT");
+        await CallToolAsync(client, "move_memory", arguments with { context_id = "chat:UnboundMove" }, error: "CONTEXT_UNBOUND");
+        await CallToolAsync(client, "move_memory", new { arguments.context_id, arguments.expected_project_id, arguments.expected_content_hash, arguments.path }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "archive_project", new { project_id = id });
+        await CallToolAsync(client, "move_memory", arguments, error: "PROJECT_ARCHIVED");
+        await CallToolAsync(client, "reactivate_project", new { project_id = id });
+        Assert.AreEqual(hash, HashFrom(await CallToolAsync(client, "read_memory", new { context_id = Context, path = Note })));
+        await CallToolAsync(client, "read_memory", new { context_id = Context, path = destination }, error: "MEMORY_NOT_FOUND");
+        var unchanged = await CallToolAsync(client, "move_memory", arguments with { new_path = Note });
+        Assert.AreEqual(Note, unchanged.GetProperty("data").GetProperty("path").GetString());
+        var moved = await CallToolAsync(client, "move_memory", arguments);
+        Assert.AreEqual(id, ProjectIdFrom(moved));
+        Assert.AreEqual(destination, moved.GetProperty("data").GetProperty("path").GetString());
+        Assert.AreEqual(hash, HashFrom(moved));
+        var listed = await CallToolAsync(client, "list_memories", new { context_id = Context });
+        Assert.AreEqual(destination, listed.GetProperty("data").GetProperty("paths").EnumerateArray().Single().GetString());
+        await CallToolAsync(client, "read_memory", new { context_id = Context, path = Note }, error: "MEMORY_NOT_FOUND");
+        var read = await CallToolAsync(client, "read_memory", new { context_id = Context, path = destination });
+        Assert.AreEqual(content, read.GetProperty("data").GetProperty("content").GetString());
+        Assert.AreEqual(hash, HashFrom(read));
+        Assert.AreEqual(otherHash, HashFrom(await CallToolAsync(client, "read_memory", new { context_id = otherContext, path = Note })));
+        await CallToolAsync(client, "read_memory", new { context_id = otherContext, path = destination }, error: "MEMORY_NOT_FOUND");
+        await CallToolAsync(client, "move_memory", arguments, error: "MEMORY_NOT_FOUND");
+    }
+
+    /// <summary>
     /// Verifies that two authorized reads of the same file overlap and binding waits for both.
     /// </summary>
     /// <returns>The parallel MCP and registry verification.</returns>

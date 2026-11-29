@@ -80,6 +80,103 @@ public sealed class MemoryFileStoreTests
     #region Tests
 
     /// <summary>
+    /// Verifies that a move preserves raw bytes, including readable legacy NUL content, and creates only missing destination folders.
+    /// </summary>
+    /// <param name="content">The exact UTF-8 fixture text.</param>
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("\uFEFFa\r\né\nlast  ")]
+    [DataRow("legacy\0content")]
+    public void MovePreservesBytesAndHash(string content)
+    {
+        var source = Path.Combine(_parent, "file.md");
+        var bytes = Encoding.UTF8.GetBytes(content);
+        File.WriteAllBytes(source, bytes);
+        var original = _store.Read(_project, PathInProject, 1, int.MaxValue);
+        const string destinationPath = "new/deeper/note.md";
+        var destination = Path.Combine(_root, "projects", _project.ToString("D"), "new", "deeper", "note.md");
+        var unchanged = _store.Move(_project, PathInProject, PathInProject, original.ContentHash.ToUpperInvariant(), default);
+        Assert.AreEqual(PathInProject, unchanged.Path);
+        Assert.AreEqual(original.ContentHash, unchanged.ContentHash);
+        Assert.IsTrue(File.Exists(source));
+        var moved = _store.Move(_project, PathInProject, destinationPath, original.ContentHash, default);
+        Assert.AreEqual(_project, moved.ProjectId);
+        Assert.AreEqual(destinationPath, moved.Path);
+        Assert.AreEqual(original.ContentHash, moved.ContentHash);
+        Assert.IsFalse(File.Exists(source));
+        Assert.IsTrue(Directory.Exists(_parent));
+        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(destination));
+        Assert.AreEqual(original.ContentHash, _store.Read(_project, destinationPath, 1, int.MaxValue).ContentHash);
+        Refused(() => _store.Move(_project, PathInProject, destinationPath, original.ContentHash, default), ErrorCode.MemoryNotFound);
+    }
+
+    /// <summary>
+    /// Verifies that rejected and cancelled moves preserve the original and never overwrite an existing note.
+    /// </summary>
+    [TestMethod]
+    public void MoveRejectsConflictsAndInvalidTargets()
+    {
+        var original = _store.Write(_project, PathInProject, "original", null, default);
+        var other = _store.Write(_project, "nested/occupied.md", "occupied", null, default);
+        var source = Path.Combine(_parent, "file.md");
+        Refused(() => _store.Move(_project, PathInProject, "new/note.md", new string('0', 64), default), ErrorCode.Conflict);
+        Refused(() => _store.Move(_project, PathInProject, PathInProject, new string('0', 64), default), ErrorCode.Conflict);
+        Refused(() => _store.Move(_project, PathInProject, "nested/occupied.md", original.ContentHash, default), ErrorCode.AlreadyExists);
+        Refused(() => _store.Move(_project, PathInProject, "../escape.md", original.ContentHash, default), ErrorCode.InvalidPath);
+        Refused(() => _store.Move(_project, "../file.md", "new/note.md", original.ContentHash, default), ErrorCode.InvalidPath);
+        Directory.CreateDirectory(Path.Combine(_parent, "directory.md"));
+        Refused(() => _store.Move(_project, PathInProject, "nested/directory.md", original.ContentHash, default), ErrorCode.UnsafePath);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.ThrowsExactly<OperationCanceledException>(() => _store.Move(_project, PathInProject, "new/note.md", original.ContentHash, cancelled.Token));
+        Assert.AreEqual("original", File.ReadAllText(source));
+        Assert.AreEqual(other.ContentHash, _store.Read(_project, "nested/occupied.md", 1, 1).ContentHash);
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "projects", _project.ToString("D"), "new")));
+    }
+
+    /// <summary>
+    /// Verifies that a case-only move is permitted only if the new spelling is a distinct, absent path on the filesystem.
+    /// </summary>
+    [TestMethod]
+    public void MoveRespectsExactCase()
+    {
+        var original = _store.Write(_project, PathInProject, "original", null, default);
+        var source = Path.Combine(_parent, "file.md");
+        var target = Path.Combine(_parent, "File.md");
+        if (File.Exists(target))
+        {
+            Refused(() => _store.Move(_project, PathInProject, "nested/File.md", original.ContentHash, default), ErrorCode.UnsafePath);
+            Assert.IsTrue(File.Exists(source));
+            CollectionAssert.AreEqual(new[] { source }, Directory.GetFiles(_parent));
+        }
+        else
+        {
+            var moved = _store.Move(_project, PathInProject, "nested/File.md", original.ContentHash, default);
+            Assert.AreEqual(original.ContentHash, moved.ContentHash);
+            Assert.IsFalse(File.Exists(source));
+            Assert.AreEqual("original", File.ReadAllText(target));
+        }
+    }
+
+    /// <summary>
+    /// Verifies that invalid UTF-8 and oversized notes cannot be moved even with their actual hashes.
+    /// </summary>
+    /// <param name="oversized">Whether to use an oversized valid file instead of invalid UTF-8.</param>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void MoveRejectsUnreadableSource(bool oversized)
+    {
+        var source = Path.Combine(_parent, "file.md");
+        var bytes = oversized ? new byte[MemoryFileStore.MaximumBytes + 1] : new byte[] { 0xff };
+        File.WriteAllBytes(source, bytes);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Refused(() => _store.Move(_project, PathInProject, "new/note.md", hash, default), oversized ? ErrorCode.ContentTooLarge : ErrorCode.InvalidEncoding);
+        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(source));
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "projects", _project.ToString("D"), "new")));
+    }
+
+    /// <summary>
     /// Verifies that symlinks, dangling links and directories cannot be read, updated or removed as memories.
     /// </summary>
     /// <param name="kind">The unsafe entry type.</param>
@@ -109,6 +206,11 @@ public sealed class MemoryFileStoreTests
         Refused(() => _store.Write(_project, PathInProject, "new", hash, default), ErrorCode.UnsafePath);
         Refused(() => _store.Write(_project, PathInProject, "new", null, default), ErrorCode.UnsafePath);
         Refused(() => _store.Delete(_project, PathInProject, hash, default), ErrorCode.UnsafePath);
+        Refused(() => _store.Move(_project, PathInProject, "new.md", hash, default), ErrorCode.UnsafePath);
+        var safe = _store.Write(_project, "source.md", "source", null, default);
+        Refused(() => _store.Move(_project, "source.md", PathInProject, safe.ContentHash, default), ErrorCode.UnsafePath);
+        Assert.AreEqual("source", _store.Read(_project, "source.md", 1, 1).Content);
+        File.Delete(Path.Combine(_root, "projects", _project.ToString("D"), "source.md"));
         if (kind != "directory")
         {
             Refused(() => _store.List(_project, "", 0, 50, default), ErrorCode.UnsafePath);
