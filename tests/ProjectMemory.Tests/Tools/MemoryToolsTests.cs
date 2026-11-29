@@ -67,9 +67,9 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await CallToolAsync(client, "move_memory", arguments with { expected_content_hash = new string('0', 64) }, error: "CONFLICT");
         await CallToolAsync(client, "move_memory", arguments with { context_id = "chat:UnboundMove" }, error: "CONTEXT_UNBOUND");
         await CallToolAsync(client, "move_memory", new { arguments.context_id, arguments.expected_project_id, arguments.expected_content_hash, arguments.path }, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "archive_project", new { project_id = id });
+        await CallToolAsync(client, "archive_project", new { context_id = Context, expected_project_id = id });
         await CallToolAsync(client, "move_memory", arguments, error: "PROJECT_ARCHIVED");
-        await CallToolAsync(client, "reactivate_project", new { project_id = id });
+        await CallToolAsync(client, "reactivate_project", new { context_id = Context, expected_project_id = id });
         Assert.AreEqual(hash, HashFrom(await CallToolAsync(client, "read_memory", new { context_id = Context, path = Note })));
         await CallToolAsync(client, "read_memory", new { context_id = Context, path = destination }, error: "MEMORY_NOT_FOUND");
         var unchanged = await CallToolAsync(client, "move_memory", arguments with { new_path = Note });
@@ -122,7 +122,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             Assert.AreEqual(Note, list.GetProperty("data").GetProperty("paths")[0].GetString());
             var search = await CallToolAsync(client, "search_memories", new { context_id = Context, query = "parallel" }).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(Note, search.GetProperty("data").GetProperty("matches")[0].GetProperty("path").GetString());
-            var bind = host.Services.GetRequiredService<ProjectManager>().BindAsync("local:alias", id);
+            var bind = host.Services.GetRequiredService<ProjectManager>().BindAsync(Context, id, "local:alias");
             Assert.IsFalse(bind.IsCompleted);
             release.Set();
             Assert.IsTrue((await bind).Ok);
@@ -245,7 +245,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         using var client = host.CreateClient();
         var first = await ProjectAsync(client, "git:host/Org/Repo");
         var second = await ProjectAsync(client, "git:host/org/repo");
-        await CallToolAsync(client, "bind_context", new { context_id = "local:Work", project_id = first });
+        await CallToolAsync(client, "bind_context", new { context_id = "git:host/Org/Repo", expected_project_id = first, new_context_id = "local:Work" });
         foreach (var (context, projectId, path) in new[] { ("git:host/Org/Repo", first, "One.md"), ("git:host/org/repo", second, "Two.md") })
         {
             await CallToolAsync(client, "create_memory", new { context_id = context, expected_project_id = projectId, path, content = "needle " + path });
@@ -268,7 +268,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
 
         await CallToolAsync(client, tool, NavigationArguments(tool, "local:"), error: "INVALID_CONTEXT");
         await CallToolAsync(client, tool, tool == "list_memories" ? new { } : new { query = "needle" }, error: "INVALID_CONTEXT");
-        await CallToolAsync(client, "archive_project", new { project_id = first });
+        await CallToolAsync(client, "archive_project", new { context_id = "git:host/Org/Repo", expected_project_id = first });
         await CallToolAsync(client, tool, NavigationArguments(tool, "local:Work"), error: "PROJECT_ARCHIVED");
     }
 
@@ -368,7 +368,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         using var client = fixture.CreateClient();
         var id = await ProjectAsync(client, Context);
         var sibling = await ProjectAsync(client, "chat:alpha");
-        await CallToolAsync(client, "bind_context", new { context_id = "local:alias", project_id = id });
+        await CallToolAsync(client, "bind_context", new { context_id = Context, expected_project_id = id, new_context_id = "local:alias" });
         var args = new { context_id = Context, path = Note };
         var file = Path.Combine(fixture.Root, "projects", id, Note);
         var created = await CallToolAsync(client, "create_memory", new { args.context_id, expected_project_id = id, args.path, content = "first" });
@@ -419,12 +419,12 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await CallToolAsync(client, "read_memory", args, error: "MEMORY_NOT_FOUND");
 
         await CallToolAsync(client, "create_memory", new { context_id = "chat:alpha", expected_project_id = sibling, path = Note, content = "sibling" });
-        await CallToolAsync(client, "archive_project", new { project_id = id });
+        await CallToolAsync(client, "archive_project", new { context_id = Context, expected_project_id = id });
         await CallToolAsync(client, "create_memory", new { args.context_id, expected_project_id = id, args.path, content = "denied" }, error: "PROJECT_ARCHIVED");
 
-        await CallToolAsync(client, "delete_project", new { project_id = id, confirm = true }, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "delete_project", new { project_id = id });
-        await CallToolAsync(client, "delete_project", new { project_id = id }, error: "PROJECT_NOT_FOUND");
+        await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = id, confirm = true }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = id });
+        await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = id }, error: "CONTEXT_UNBOUND");
         await CallToolAsync(client, "read_memory", args, error: "CONTEXT_UNBOUND");
         await CallToolAsync(client, "resolve_context", new { context_id = "local:alias" }, error: "CONTEXT_UNBOUND");
         Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Root, "projects", id)));
@@ -519,8 +519,9 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         Assert.AreNotEqual(HashFrom(initial), HashFrom(continuation));
         Assert.AreEqual(HashFrom(updated), HashFrom(continuation));
         Assert.AreEqual("chang", continuation.GetProperty("data").GetProperty("content").GetString());
-        await CallToolAsync(client, "unbind_context", new { args.context_id });
-        await CallToolAsync(client, "bind_context", new { args.context_id, project_id = second });
+        await CallToolAsync(client, "bind_context", new { args.context_id, expected_project_id = first, new_context_id = "local:retained" });
+        await CallToolAsync(client, "unbind_context", new { args.context_id, expected_project_id = first });
+        await CallToolAsync(client, "bind_context", new { context_id = otherContext, expected_project_id = second, new_context_id = args.context_id });
         var reassigned = await CallToolAsync(client, "read_memory", new { args.context_id, args.path, args.max_bytes, byte_offset = next });
         Assert.AreEqual(second, ProjectIdFrom(reassigned));
         Assert.AreEqual(HashFrom(continuation), HashFrom(reassigned));
@@ -550,9 +551,10 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         Assert.AreEqual(second, ProjectIdFrom(otherRead));
         Assert.AreEqual(hash, HashFrom(otherRead));
 
-        await CallToolAsync(client, "unbind_context", new { context_id = Context });
+        await CallToolAsync(client, "bind_context", new { context_id = Context, expected_project_id = first, new_context_id = "local:retained" });
+        await CallToolAsync(client, "unbind_context", new { context_id = Context, expected_project_id = first });
         await CallToolAsync(client, "update_memory", new { context_id = Context, expected_project_id = first, path = Note, content = "wrong", expected_content_hash = hash }, error: "CONTEXT_UNBOUND");
-        await CallToolAsync(client, "bind_context", new { context_id = Context, project_id = second });
+        await CallToolAsync(client, "bind_context", new { context_id = otherContext, expected_project_id = second, new_context_id = Context });
         await CallToolAsync(client, "create_memory", new { context_id = Context, expected_project_id = priorProject, path = absent, content = "wrong" }, error: "PROJECT_MISMATCH");
         await CallToolAsync(client, "update_memory", new { context_id = Context, expected_project_id = priorProject, path = Note, content = "wrong", expected_content_hash = hash }, error: "PROJECT_MISMATCH");
         await CallToolAsync(client, "delete_memory", new { context_id = Context, expected_project_id = priorProject, path = Note, expected_content_hash = hash }, error: "PROJECT_MISMATCH");
@@ -662,6 +664,48 @@ public sealed class MemoryToolsTests : ServerHostTestBase
     }
 
     /// <summary>
+    /// Verifies that a pending deletion can resume through the original binding and UUID without affecting another project.
+    /// </summary>
+    /// <returns>A task completing after checking the durable retry and remaining project.</returns>
+    [TestMethod]
+    public async Task PendingDeletionResumesThroughOriginalContext()
+    {
+        var interrupted = false;
+        await using var host = await StartWithCheckpointAsync(point =>
+        {
+            if (point == LifecycleCheckpoint.IntentCommitted && !interrupted)
+            {
+                interrupted = true;
+                throw new IOException("isolated interruption");
+            }
+        });
+        using var client = host.CreateClient();
+        const string alias = "git:Host/Org/Delete";
+        const string otherContext = "chat:Keep";
+        var id = await ProjectAsync(client, Context);
+        var other = await ProjectAsync(client, otherContext);
+        await CallToolAsync(client, "bind_context", new { context_id = Context, expected_project_id = id, new_context_id = alias });
+        await CreateAsync(client, Context, id, "pending");
+        await CreateAsync(client, otherContext, other, "keep");
+        var args = new { context_id = Context, expected_project_id = id };
+        await CallToolAsync(client, "delete_project", args, error: "RECOVERY_REQUIRED");
+        await CallToolAsync(client, "resolve_context", new { context_id = alias }, error: "PROJECT_BLOCKED");
+        await CallToolAsync(client, "delete_project", args with { expected_project_id = other }, error: "PROJECT_MISMATCH");
+        Assert.IsTrue(File.Exists(Path.Combine(host.Root, "projects", id, Note)));
+        var result = (await CallToolAsync(client, "delete_project", args)).GetProperty("data");
+        Assert.AreEqual(id, result.GetProperty("project_id").GetString());
+        Assert.AreEqual(Context, result.GetProperty("project_name").GetString());
+        Assert.IsTrue(result.GetProperty("deleted").GetBoolean());
+        await CallToolAsync(client, "resolve_context", new { context_id = alias }, error: "CONTEXT_UNBOUND");
+        await CallToolAsync(client, "resolve_context", new { context_id = Context }, error: "CONTEXT_UNBOUND");
+        Assert.IsFalse(Directory.Exists(Path.Combine(host.Root, "projects", id)));
+        Assert.IsFalse(Directory.Exists(Path.Combine(host.Root, "quarantine", id)));
+        var retained = (await CallToolAsync(client, "read_memory", new { context_id = otherContext, path = Note })).GetProperty("data");
+        Assert.AreEqual(other, retained.GetProperty("project_id").GetString());
+        Assert.AreEqual("keep", retained.GetProperty("content").GetString());
+    }
+
+    /// <summary>
     /// Verifies that a stopped dataset including an interrupted deletion restores into a fresh root and recovers.
     /// </summary>
     /// <param name="at">The durable deletion boundary to interrupt.</param>
@@ -691,16 +735,16 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 keep = await ProjectAsync(client, Context);
                 archived = await ProjectAsync(client, "chat:alpha");
                 deleting = await ProjectAsync(client, "local:delete");
-                await CallToolAsync(client, "bind_context", new { context_id = "git:Host/Owner/Repo", project_id = keep });
+                await CallToolAsync(client, "bind_context", new { context_id = Context, expected_project_id = keep, new_context_id = "git:Host/Owner/Repo" });
                 await CreateAsync(client, Context, keep, "seed");
                 await CreateAsync(client, "chat:alpha", archived, "archived");
-                await CallToolAsync(client, "archive_project", new { project_id = archived });
+                await CallToolAsync(client, "archive_project", new { context_id = "chat:alpha", expected_project_id = archived });
                 await CreateAsync(client, "local:delete", deleting, "doomed");
                 await CallToolAsync(client, "create_memory", new { context_id = "local:delete", expected_project_id = deleting, path = "second.md", content = "doomed too" });
-                await CallToolAsync(client, "delete_project", new { project_id = deleting }, error: "RECOVERY_REQUIRED");
-                await CallToolAsync(client, "unbind_context", new { context_id = "local:delete" }, error: "PROJECT_BLOCKED");
-                await CallToolAsync(client, "reactivate_project", new { project_id = deleting }, error: "PROJECT_BLOCKED");
-                await CallToolAsync(client, "bind_context", new { project_id = deleting, context_id = "local:new" }, error: "PROJECT_BLOCKED");
+                await CallToolAsync(client, "delete_project", new { context_id = "local:delete", expected_project_id = deleting }, error: "RECOVERY_REQUIRED");
+                await CallToolAsync(client, "unbind_context", new { context_id = "local:delete", expected_project_id = deleting }, error: "PROJECT_BLOCKED");
+                await CallToolAsync(client, "reactivate_project", new { context_id = "local:delete", expected_project_id = deleting }, error: "PROJECT_BLOCKED");
+                await CallToolAsync(client, "bind_context", new { context_id = "local:delete", expected_project_id = deleting, new_context_id = "local:new" }, error: "PROJECT_BLOCKED");
                 await CallToolAsync(client, "read_memory", new { context_id = "local:delete", path = Note }, error: "PROJECT_ARCHIVED");
                 await CallToolAsync(client, "list_memories", new { context_id = "local:delete" }, error: "PROJECT_ARCHIVED");
                 await CallToolAsync(client, "search_memories", new { context_id = "local:delete", query = "doomed" }, error: "PROJECT_ARCHIVED");
@@ -725,12 +769,12 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             Assert.AreEqual(Hash(raw), HashFrom(read));
             Assert.AreEqual(Encoding.UTF8.GetString(raw), read.GetProperty("data").GetProperty("content").GetString());
             await CallToolAsync(recovered, "read_memory", new { context_id = "chat:alpha", path = Note }, error: "PROJECT_ARCHIVED");
-            var reactivated = await CallToolAsync(recovered, "reactivate_project", new { project_id = archived });
-            Assert.AreEqual(archived, reactivated.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString());
+            var reactivated = await CallToolAsync(recovered, "reactivate_project", new { context_id = "chat:alpha", expected_project_id = archived });
+            Assert.AreEqual(archived, reactivated.GetProperty("data").GetProperty("project_id").GetString());
             var archivedRead = await CallToolAsync(recovered, "read_memory", new { context_id = "chat:alpha", path = Note });
             Assert.AreEqual("archived", archivedRead.GetProperty("data").GetProperty("content").GetString());
             await CallToolAsync(recovered, "resolve_context", new { context_id = "local:delete" }, error: "CONTEXT_UNBOUND");
-            await CallToolAsync(recovered, "delete_project", new { project_id = deleting }, error: "PROJECT_NOT_FOUND");
+            await CallToolAsync(recovered, "delete_project", new { context_id = "local:delete", expected_project_id = deleting }, error: "CONTEXT_UNBOUND");
             Assert.AreEqual(2L, Scalar(restored, "SELECT COUNT(*) FROM ProjectRoutings"));
             Assert.AreEqual(3L, Scalar(restored, "SELECT COUNT(*) FROM ContextBindings"));
             Assert.AreEqual(0L, Scalar(restored, "SELECT COUNT(*) FROM ProjectRoutings WHERE DeletionPending"));
@@ -770,7 +814,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 var healthyId = await ProjectAsync(client, healthyContext);
                 await CreateAsync(client, deletingContext, pendingId, "pending content");
                 await CreateAsync(client, healthyContext, healthyId, "healthy content");
-                await CallToolAsync(client, "delete_project", new { project_id = pendingId }, error: "RECOVERY_REQUIRED");
+                await CallToolAsync(client, "delete_project", new { context_id = deletingContext, expected_project_id = pendingId }, error: "RECOVERY_REQUIRED");
             }
 
             Assert.AreEqual(1L, Scalar(root, "SELECT COUNT(*) FROM ProjectRoutings WHERE DeletionPending=1 AND Status='Archived'"));
@@ -785,10 +829,10 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 var healthy = await CallToolAsync(client, "read_memory", new { context_id = healthyContext, path = Note });
                 Assert.AreEqual("healthy content", healthy.GetProperty("data").GetProperty("content").GetString());
                 await CallToolAsync(client, "read_memory", new { context_id = deletingContext, path = Note }, error: "PROJECT_ARCHIVED");
-                await CallToolAsync(client, "resolve_context", new { context_id = deletingContext }, error: "PROJECT_ARCHIVED");
-                await CallToolAsync(client, "reactivate_project", new { project_id = pendingId }, error: "PROJECT_BLOCKED");
-                await CallToolAsync(client, "unbind_context", new { context_id = deletingContext }, error: "PROJECT_BLOCKED");
-                await CallToolAsync(client, "bind_context", new { context_id = "local:replacement", project_id = pendingId }, error: "PROJECT_BLOCKED");
+                await CallToolAsync(client, "resolve_context", new { context_id = deletingContext }, error: "PROJECT_BLOCKED");
+                await CallToolAsync(client, "reactivate_project", new { context_id = deletingContext, expected_project_id = pendingId }, error: "PROJECT_BLOCKED");
+                await CallToolAsync(client, "unbind_context", new { context_id = deletingContext, expected_project_id = pendingId }, error: "PROJECT_BLOCKED");
+                await CallToolAsync(client, "bind_context", new { context_id = deletingContext, expected_project_id = pendingId, new_context_id = "local:replacement" }, error: "PROJECT_BLOCKED");
 
                 Assert.AreEqual(1L, Scalar(root, "SELECT COUNT(*) FROM ProjectRoutings WHERE DeletionPending=1 AND Status='Archived'"));
                 Assert.AreEqual(2L, Scalar(root, "SELECT COUNT(*) FROM ContextBindings"));
@@ -798,7 +842,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             await using (var recovered = await Fixture.StartAsync(root: root, ownsRoot: false))
             {
                 using var client = recovered.CreateClient();
-                await CallToolAsync(client, "delete_project", new { project_id = pendingId }, error: "PROJECT_NOT_FOUND");
+                await CallToolAsync(client, "delete_project", new { context_id = deletingContext, expected_project_id = pendingId }, error: "CONTEXT_UNBOUND");
                 await CallToolAsync(client, "resolve_context", new { context_id = deletingContext }, error: "CONTEXT_UNBOUND");
                 var healthy = await CallToolAsync(client, "read_memory", new { context_id = healthyContext, path = Note });
                 Assert.AreEqual("healthy content", healthy.GetProperty("data").GetProperty("content").GetString());
@@ -844,6 +888,11 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         using var client = fixture.CreateClient();
         var id = await ProjectAsync(client, Context);
         var other = await ProjectAsync(client, "local:sibling");
+        if (operation == "rebind")
+        {
+            await CallToolAsync(client, "bind_context", new { context_id = Context, expected_project_id = id, new_context_id = "local:retained" });
+        }
+
         var error = operation switch { "archive" => "PROJECT_ARCHIVED", "delete" => "CONTEXT_UNBOUND", _ => tool == "create_memory" ? "PROJECT_MISMATCH" : "CONFLICT" };
         var arguments = tool == "create_memory" ? new { context_id = Context, expected_project_id = id, path = Note, content = "obsolete" } : NavigationArguments(tool, Context);
         var waiting = CallToolAsync(client, tool, arguments, error: error);
@@ -852,12 +901,12 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             await routed.Task.WaitAsync(TimeSpan.FromSeconds(10));
             if (operation == "rebind")
             {
-                await CallToolAsync(client, "unbind_context", new { context_id = Context });
-                await CallToolAsync(client, "bind_context", new { context_id = Context, project_id = other });
+                await CallToolAsync(client, "unbind_context", new { context_id = Context, expected_project_id = id });
+                await CallToolAsync(client, "bind_context", new { context_id = "local:sibling", expected_project_id = other, new_context_id = Context });
             }
             else
             {
-                await CallToolAsync(client, operation + "_project", new { project_id = id });
+                await CallToolAsync(client, operation + "_project", new { context_id = Context, expected_project_id = id });
             }
         }
         finally
@@ -899,7 +948,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 id = await ProjectAsync(client, Context);
                 other = await ProjectAsync(client, "local:keep");
                 await CreateAsync(client, Context, id, "doomed");
-                await CallToolAsync(client, "delete_project", new { project_id = id }, error: "RECOVERY_REQUIRED");
+                await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = id }, error: "RECOVERY_REQUIRED");
             }
 
             var keep = Path.Combine(root, "projects", other);
@@ -1007,7 +1056,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
                 await CreateAsync(client, Context, id, "note");
                 var link = Path.Combine(root, "projects", id, "unsafe.md");
                 File.CreateSymbolicLink(link, outside);
-                await CallToolAsync(client, "delete_project", new { project_id = id }, error: "RECOVERY_REQUIRED");
+                await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = id }, error: "RECOVERY_REQUIRED");
             }
 
             var failure = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => Fixture.StartAsync(root: root, ownsRoot: false));
@@ -1020,7 +1069,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
             File.Delete(Path.Combine(root, "quarantine", id, "unsafe.md"));
             await using var repaired = await Fixture.StartAsync(root: root, ownsRoot: false);
             using var recovered = repaired.CreateClient();
-            await CallToolAsync(recovered, "delete_project", new { project_id = id }, error: "PROJECT_NOT_FOUND");
+            await CallToolAsync(recovered, "delete_project", new { context_id = Context, expected_project_id = id }, error: "CONTEXT_UNBOUND");
             Assert.AreEqual(0L, Scalar(root, "SELECT COUNT(*) FROM ContextBindings"));
             Assert.IsFalse(Directory.Exists(Path.Combine(root, "quarantine", id)));
             Assert.AreEqual("preserve", await File.ReadAllTextAsync(outside));
@@ -1059,11 +1108,11 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         async Task<bool> ChangeAsync()
         {
             if (admin == "archive_project")
-                return (await fixture.Services.GetRequiredService<ProjectManager>().SetProjectStatusAsync(id, ProjectStatus.Archived)).Ok;
-            return (await fixture.Services.GetRequiredService<ProjectDeletion>().DeleteAsync(id, CancellationToken.None)).Ok;
+                return (await fixture.Services.GetRequiredService<ProjectManager>().SetProjectStatusAsync(Context, id, ProjectStatus.Archived)).Ok;
+            return (await fixture.Services.GetRequiredService<ProjectDeletion>().DeleteAsync(Context, id, CancellationToken.None)).Ok;
         }
 
-        // Both manager entry points reach the project lock before their first database await.
+        // Both manager entry points must acquire the project lock before mutating state.
         var change = ChangeAsync();
         try
         {
@@ -1101,9 +1150,9 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         using var client = host.CreateClient();
         var id = await ProjectAsync(client, Context);
         var args = new { context_id = Context, path = Note };
-        await CallToolAsync(client, "delete_project", new { project_id = Guid.Empty }, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "delete_project", new { project_id = "bad-id" }, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "delete_project", new { project_id = Guid.NewGuid() }, error: "PROJECT_NOT_FOUND");
+        await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = Guid.Empty }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = "bad-id" }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = Guid.NewGuid() }, error: "PROJECT_MISMATCH");
         await CallToolAsync(client, "delete_memory", new { args.context_id, expected_project_id = id, args.path }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "delete_memory", new { args.context_id, expected_project_id = id, args.path, expected_content_hash = "bad" }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "update_memory", new { args.context_id, expected_project_id = id, args.path, content = "" }, error: "INVALID_ARGUMENT");
@@ -1121,7 +1170,7 @@ public sealed class MemoryToolsTests : ServerHostTestBase
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = 1.5 }, error: "INVALID_ARGUMENT");
         await CallToolAsync(client, "read_memory", new { args.context_id, args.path, byte_offset = "0" }, error: "INVALID_ARGUMENT");
         Assert.IsFalse(Directory.Exists(Path.Combine(host.Root, "projects")));
-        await CallToolAsync(client, "delete_project", new { project_id = id });
+        await CallToolAsync(client, "delete_project", new { context_id = Context, expected_project_id = id });
         Assert.AreEqual(0L, Scalar(host.Root, "SELECT COUNT(*) FROM ProjectRoutings"));
         Assert.AreEqual(0L, Scalar(host.Root, "SELECT COUNT(*) FROM ContextBindings"));
     }
@@ -1206,9 +1255,8 @@ public sealed class MemoryToolsTests : ServerHostTestBase
 
     private static async Task<string> ProjectAsync(HttpClient client, string context)
     {
-        var project = await CallToolAsync(client, "create_project", new { project_name = context });
-        var id = project.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString()!;
-        await CallToolAsync(client, "bind_context", new { context_id = context, project_id = id });
+        var project = await CallToolAsync(client, "create_project", new { context_id = context, project_name = context });
+        var id = project.GetProperty("data").GetProperty("project_id").GetString()!;
         return id;
     }
 

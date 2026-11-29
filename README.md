@@ -33,14 +33,14 @@ The result is a memory store you can understand, inspect, and back up without in
 
 ## 🏗️ How it works
 
-1. **Create a project** to hold its memories.
-2. **Bind a context** such as `chat:my-app`, `git:github.com/team/my-app`, or `local:my-app` to that project. Context IDs are explicit and case-sensitive.
-3. **Use an MCP client** to list, search, read, create, update, patch, or delete notes within the selected project.
+1. **Create a project with its first binding** using an exact context such as `chat:my-app`, `git:github.com/team/my-app`, or `local:my-app`. Context IDs are explicit and case-sensitive.
+2. **Link additional contexts** to the project through a known existing binding when needed.
+3. **Use an MCP client** to list, search, read, create, update, patch, move, or delete notes within the selected project.
 4. **Return later** from a linked chat or repository and retrieve the same project-specific context.
 
 The same project can have several context bindings. For example, a coding assistant working in a repository and a web chat discussing its architecture can share the project's notes without mixing unrelated notes into a project-scoped search.
 
-ProjectMemory also provides administrative tools for managing bindings and archiving, reactivating, or deleting projects. There is no automatic project creation, implicit context switching, or fallback to general memory.
+ProjectMemory also provides context-scoped administration. `resolve_context` returns the selected project, its status and all its bindings; there is no global project or binding inventory over MCP. Existing-project mutations require the exact context and expected project UUID. At least one active binding must remain until the project is deleted. Archived projects remain administrable while ordinary memory access is blocked. There is no automatic project creation, implicit context switching, or fallback to general memory.
 
 ### 📁 Where the data lives
 
@@ -79,7 +79,7 @@ docker run --rm --user 1000:1000 \
 
 Native Linux and Windows release archives require **ripgrep 15.2.0 or newer with PCRE2 support** and **Git 2.54.1 or newer**, discoverable as `rg` and `git` (or `rg.exe` and `git.exe`) on `PATH`. These archives do not bundle either tool. Install current stable, security-patched versions using a trusted distribution or upstream package; on Windows use Git for Windows rather than WSL. The server refuses startup if its required executable versions or ripgrep PCRE2 support are unavailable. Docker images include both dependencies. Set `ProjectMemory__DataDirectory` to an existing absolute, writable directory when running outside Docker.
 
-Connect a compatible MCP client and explicitly create and bind a project before working with its memories. Client-specific skill sources and instruction templates are available under [`skills/`](skills/README.md); source folders are not standalone installation packages. `read_memory` returns the full note by default (up to 1 MiB); optional UTF-8 byte pagination and explicit read extents let clients reconstruct complete notes from smaller responses. Use `patch_memory` for targeted single-note edits (Git unified diff, at most 2 MiB; resulting note at most 1 MiB). A targeted read with the original text and sufficient context provides the whole-file hash needed for CAS; a full-file replacement still requires the entire original content. Use `move_memory` to move or rename an existing note within its project, preserving its raw content and hash without overwriting another note. `rename_project` changes a project display name without changing its UUID, notes or bindings. Both require explicit user approval. Search, listing and patch budget failures include structured diagnostics. See the [MCP interface](skills/common/references/mcp-interface.md) for the exact contract.
+Connect a compatible MCP client and explicitly create a project with its initial binding before working with its memories. Client-specific skill sources and instruction templates are available under [`skills/`](skills/README.md); source folders are not standalone installation packages. `read_memory` returns the full note by default (up to 1 MiB); optional UTF-8 byte pagination and explicit read extents let clients reconstruct complete notes from smaller responses. Use `patch_memory` for targeted single-note edits (Git unified diff, at most 2 MiB; resulting note at most 1 MiB). A targeted read with the original text and sufficient context provides the whole-file hash needed for CAS; a full-file replacement still requires the entire original content. Use `move_memory` to move or rename an existing note within its project, preserving its raw content and hash without overwriting another note. `rename_project` changes a project display name without changing its UUID, notes or bindings. Both require explicit user approval. Search, listing and patch budget failures include structured diagnostics. See the [MCP interface](skills/common/references/mcp-interface.md) for the exact contract.
 
 ### 🛡️ Operating safely
 

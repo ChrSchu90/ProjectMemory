@@ -1,11 +1,5 @@
 namespace ProjectMemory.Tests.Tools;
 
-using System.IO;
-using System.Linq;
-using System.Net;
-using System.Text.Json;
-using System.Threading.Tasks;
-using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -16,6 +10,12 @@ using ProjectMemory.Project;
 using ProjectMemory.Tests.Database;
 using ProjectMemory.Tests.Hosting;
 using ProjectMemory.Tools;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System;
 
 /// <summary>
 /// Tests the administration tools through isolated HTTP hosts and direct storage-failure calls.
@@ -46,7 +46,7 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
     /// </summary>
     /// <param name="protocol">The MCP protocol revision used for every request.</param>
     /// <param name="token">The optional bearer token configured on the host and its authorized client.</param>
-    /// <returns>A task that completes after checking the tool responses and the retained project and note.</returns>
+    /// <returns>A task completing after verifying the retained binding and note.</returns>
     [TestMethod]
     [DataRow("2025-11-25", null)]
     [DataRow("2025-11-25", "test-token")]
@@ -58,45 +58,47 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
         const string path = "note.md";
         await using var host = await Fixture.StartAsync(token);
         using var client = host.CreateClient(token);
-        var id = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "transport" }, protocol));
-        await CallToolAsync(client, "bind_context", new { context_id = context, project_id = id }, protocol);
+        var id = ProjectId(await CallToolAsync(client, "create_project", new { context_id = context, project_name = "transport" }, protocol));
         await CallToolAsync(client, "create_memory", new { context_id = context, expected_project_id = id, path, content = "needle" }, protocol);
-        await CallToolAsync(client, "unbind_context", new { context_id = context, project_id = id }, protocol, "INVALID_ARGUMENT");
+        await CallToolAsync(client, "unbind_context", new { context_id = context, expected_project_id = id }, protocol, "LAST_BINDING");
 
         if (token is not null)
         {
             using var anonymous = host.CreateClient();
-            using var create = await SendToolAsync(anonymous, "create_project", new { project_name = "denied" }, protocol);
+            using var create = await SendToolAsync(anonymous, "create_project", new { context_id = "chat:Denied", project_name = "denied" }, protocol);
             Assert.AreEqual(HttpStatusCode.Unauthorized, create.StatusCode);
-            using var delete = await SendToolAsync(anonymous, "delete_project", new { project_id = id }, protocol);
+            using var delete = await SendToolAsync(anonymous, "delete_project", new { context_id = context, expected_project_id = id }, protocol);
             Assert.AreEqual(HttpStatusCode.Unauthorized, delete.StatusCode);
-            var projects = await CallToolAsync(client, "list_projects", new { }, protocol);
-            Assert.AreEqual(id, projects.GetProperty("data").GetProperty("projects").EnumerateArray().Single().GetProperty("project_id").GetString());
         }
 
+        var resolved = await CallToolAsync(client, "resolve_context", new { context_id = context }, protocol);
+        Assert.AreEqual(id, ProjectId(resolved));
+        AssertBindings(resolved, context);
         var search = await CallToolAsync(client, "search_memories", new { context_id = context, query = "needle" }, protocol);
         Assert.AreEqual(path, search.GetProperty("data").GetProperty("matches").EnumerateArray().Single().GetProperty("path").GetString());
     }
 
     /// <summary>
-    /// Verifies that malformed arguments to read-only administration tools return the expected structured errors.
+    /// Verifies that malformed administration arguments return the expected structured errors.
     /// </summary>
-    /// <param name="tool">The administration operation whose arguments should be rejected.</param>
-    /// <param name="arguments">The malformed argument object sent unchanged through the MCP transport.</param>
-    /// <param name="error">The expected structured administration error code.</param>
-    /// <returns>A task that completes after verifying the error envelope.</returns>
+    /// <param name="tool">The tool whose arguments should be rejected.</param>
+    /// <param name="arguments">The malformed JSON argument object.</param>
+    /// <param name="error">The expected application error code.</param>
+    /// <returns>A task completing after verifying the error envelope.</returns>
     [TestMethod]
     [DataRow("resolve_context", "{}", "INVALID_CONTEXT")]
     [DataRow("resolve_context", "{\"context_id\":null}", "INVALID_CONTEXT")]
     [DataRow("resolve_context", "{\"context_id\":false}", "INVALID_CONTEXT")]
     [DataRow("resolve_context", "{\"contextId\":\"chat:Workspace\"}", "INVALID_ARGUMENT")]
-    [DataRow("list_projects", "{\"limit\":1.5}", "INVALID_ARGUMENT")]
-    [DataRow("list_projects", "{\"limit\":2147483648}", "INVALID_ARGUMENT")]
-    [DataRow("list_projects", "{\"limit\":\"50\"}", "INVALID_ARGUMENT")]
-    [DataRow("list_projects", "{\"offset\":null}", "INVALID_ARGUMENT")]
-    [DataRow("list_context_bindings", "{\"project_id\":null}", "INVALID_ARGUMENT")]
-    [DataRow("list_context_bindings", "{\"project_id\":12}", "INVALID_ARGUMENT")]
-    public async Task MalformedReadOnlyArgumentsReturnExpectedError(string tool, string arguments, string error)
+    [DataRow("create_project", "{\"project_name\":\"missing context\"}", "INVALID_CONTEXT")]
+    [DataRow("create_project", "{\"context_id\":\"chat:Existing\",\"project_name\":null}", "INVALID_ARGUMENT")]
+    [DataRow("create_project", "{\"context_id\":\"chat:Existing\",\"project_name\":12}", "INVALID_ARGUMENT")]
+    [DataRow("bind_context", "{\"context_id\":\"chat:Existing\",\"expected_project_id\":\"00000000-0000-0000-0000-000000000001\",\"new_context_id\":null}", "INVALID_CONTEXT")]
+    [DataRow("bind_context", "{\"context_id\":\"chat:Existing\",\"expected_project_id\":\"00000000-0000-0000-0000-000000000001\"}", "INVALID_CONTEXT")]
+    [DataRow("unbind_context", "{\"context_id\":\"chat:Existing\"}", "INVALID_ARGUMENT")]
+    [DataRow("archive_project", "{\"project_id\":\"00000000-0000-0000-0000-000000000001\"}", "INVALID_ARGUMENT")]
+    [DataRow("reactivate_project", "{\"context_id\":\"chat:Existing\",\"expected_project_id\":false}", "INVALID_ARGUMENT")]
+    public async Task MalformedArgumentsReturnExpectedError(string tool, string arguments, string error)
     {
         await using var fixture = await Fixture.StartAsync();
         using var client = fixture.CreateClient();
@@ -105,252 +107,232 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
     }
 
     /// <summary>
-    /// Verifies that a rejected project mutation preserves the existing project's identity, name and status.
+    /// Verifies that creation persists its initial binding atomically, and duplicate names or contexts leave no orphaned project.
     /// </summary>
-    /// <param name="tool">The project mutation to reject.</param>
-    /// <param name="arguments">The malformed JSON arguments sent to the tool.</param>
-    /// <returns>A task that completes after checking the error and the persisted project list.</returns>
+    /// <returns>A task completing after checking the response and actual registry rows.</returns>
     [TestMethod]
-    [DataRow("create_project", "{}")]
-    [DataRow("create_project", "{\"project_name\":null}")]
-    [DataRow("create_project", "{\"project_name\":12}")]
-    [DataRow("create_project", "{\"project_name\":\"injected\",\"project_path\":\"/tmp/injected\"}")]
-    [DataRow("archive_project", "{}")]
-    [DataRow("reactivate_project", "{\"project_id\":false}")]
-    public async Task MalformedProjectMutationPreservesProjects(string tool, string arguments)
+    public async Task CreationRequiresAvailableNameAndContext()
     {
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
-        var existing = await CallToolAsync(client, "create_project", new { project_name = "existing" });
-        if (tool == "reactivate_project")
-        {
-            existing = await CallToolAsync(client, "archive_project", new { project_id = ProjectId(existing) });
-        }
-
-        using var document = JsonDocument.Parse(arguments);
-        await CallToolAsync(client, tool, document.RootElement, error: "INVALID_ARGUMENT");
-        var projects = await CallToolAsync(client, "list_projects", new { });
-        var remaining = projects.GetProperty("data").GetProperty("projects").EnumerateArray().Single();
-        Assert.IsTrue(JsonElement.DeepEquals(existing.GetProperty("data").GetProperty("project"), remaining));
+        const string context = "chat:Existing";
+        var created = await CallToolAsync(client, "create_project", new { context_id = context, project_name = "existing" });
+        var id = ProjectId(created);
+        AssertBindings(created, context);
+        Assert.AreEqual("active", created.GetProperty("data").GetProperty("status").GetString());
+        await CallToolAsync(client, "create_project", new { context_id = "chat:Free", project_name = "existing" }, error: "ALREADY_EXISTS");
+        await CallToolAsync(client, "create_project", new { context_id = context, project_name = "different" }, error: "CONFLICT");
+        await CallToolAsync(client, "create_project", new { context_id = "chat:", project_name = "invalid" }, error: "INVALID_CONTEXT");
+        await CallToolAsync(client, "create_project", new { context_id = "chat:Free", project_name = " ", project_path = host.Root }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "resolve_context", new { context_id = "chat:Free" }, error: "CONTEXT_UNBOUND");
+        var current = await CallToolAsync(client, "resolve_context", new { context_id = context });
+        Assert.IsTrue(JsonElement.DeepEquals(created.GetProperty("data"), current.GetProperty("data")));
+        Assert.AreEqual(id, ProjectId(current));
+        await using var db = await host.Services.GetRequiredService<IDbContextFactory<ProjectMemoryDbContext>>().CreateDbContextAsync();
+        Assert.AreEqual(1, await db.RoutingProjects.CountAsync());
+        Assert.AreEqual(1, await db.ContextBindings.CountAsync());
     }
 
     /// <summary>
-    /// Verifies that project renames use the creation validation rules and preserve the exact UUID, bindings and lifecycle state.
+    /// Verifies that project renames validate names, retain identity and bindings, and report the resulting archived or active state.
     /// </summary>
-    /// <returns>A task completing after verifying the MCP rename responses and retained project state.</returns>
+    /// <returns>A task completing after verifying the two projects' state.</returns>
     [TestMethod]
     public async Task RenameProjectPreservesIdentityAndValidatesName()
     {
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
-        var id = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "original" }));
-        var other = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "occupied" }));
         const string context = "chat:Rename";
-        await CallToolAsync(client, "bind_context", new { context_id = context, project_id = id });
+        const string otherContext = "chat:Occupied";
+        var id = ProjectId(await CallToolAsync(client, "create_project", new { context_id = context, project_name = "original" }));
+        var other = ProjectId(await CallToolAsync(client, "create_project", new { context_id = otherContext, project_name = "occupied" }));
+        await CallToolAsync(client, "bind_context", new { context_id = context, expected_project_id = id, new_context_id = "local:Rename" });
+        var args = new { context_id = context, expected_project_id = id, project_name = "valid" };
         foreach (var invalid in new[] { "", "  ", "control\nname", new string('a', 256) })
         {
-            await CallToolAsync(client, "rename_project", new { project_id = id, project_name = invalid }, error: "INVALID_ARGUMENT");
+            await CallToolAsync(client, "rename_project", args with { project_name = invalid }, error: "INVALID_ARGUMENT");
         }
 
-        await CallToolAsync(client, "rename_project", new { project_id = "invalid", project_name = "valid" }, error: "INVALID_ARGUMENT");
-        await CallToolAsync(client, "rename_project", new { project_id = Guid.NewGuid().ToString(), project_name = "valid" }, error: "PROJECT_NOT_FOUND");
-        await CallToolAsync(client, "rename_project", new { project_id = id, project_name = "occupied" }, error: "ALREADY_EXISTS");
+        await CallToolAsync(client, "rename_project", args with { expected_project_id = "invalid" }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "rename_project", args with { expected_project_id = other }, error: "PROJECT_MISMATCH");
+        await CallToolAsync(client, "rename_project", args with { project_name = "occupied" }, error: "ALREADY_EXISTS");
         var resolved = await CallToolAsync(client, "resolve_context", new { context_id = context });
         Assert.AreEqual("original", resolved.GetProperty("data").GetProperty("project_name").GetString());
-        await CallToolAsync(client, "archive_project", new { project_id = id });
-        var renamed = await CallToolAsync(client, "rename_project", new { project_id = id, project_name = "Original" });
+        var archived = await CallToolAsync(client, "archive_project", new { context_id = context, expected_project_id = id });
+        AssertBindings(archived, context, "local:Rename");
+        var renamed = await CallToolAsync(client, "rename_project", args with { project_name = "Original" });
         Assert.AreEqual(id, ProjectId(renamed));
         Assert.IsTrue(renamed.GetProperty("data").GetProperty("changed").GetBoolean());
-        Assert.AreEqual("Original", renamed.GetProperty("data").GetProperty("project").GetProperty("project_name").GetString());
-        Assert.AreEqual("archived", renamed.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
-        var unchanged = await CallToolAsync(client, "rename_project", new { project_id = id, project_name = "Original" });
+        Assert.AreEqual("Original", renamed.GetProperty("data").GetProperty("project_name").GetString());
+        Assert.AreEqual("archived", renamed.GetProperty("data").GetProperty("status").GetString());
+        AssertBindings(renamed, context, "local:Rename");
+        var unchanged = await CallToolAsync(client, "rename_project", args with { project_name = "Original" });
         Assert.IsFalse(unchanged.GetProperty("data").GetProperty("changed").GetBoolean());
-        await CallToolAsync(client, "resolve_context", new { context_id = context }, error: "PROJECT_ARCHIVED");
-        await CallToolAsync(client, "reactivate_project", new { project_id = id });
-        resolved = await CallToolAsync(client, "resolve_context", new { context_id = context });
-        Assert.AreEqual(id, ResolvedId(resolved));
-        Assert.AreEqual("Original", resolved.GetProperty("data").GetProperty("project_name").GetString());
-        var projects = await CallToolAsync(client, "list_projects", new { });
-        var untouched = projects.GetProperty("data").GetProperty("projects").EnumerateArray().Single(item => item.GetProperty("project_id").GetString() == other);
-        Assert.AreEqual("occupied", untouched.GetProperty("project_name").GetString());
+        var reactivated = await CallToolAsync(client, "reactivate_project", new { context_id = context, expected_project_id = id });
+        Assert.AreEqual("active", reactivated.GetProperty("data").GetProperty("status").GetString());
+        AssertBindings(reactivated, context, "local:Rename");
+        var untouched = await CallToolAsync(client, "resolve_context", new { context_id = otherContext });
+        Assert.AreEqual(other, ProjectId(untouched));
+        Assert.AreEqual("occupied", untouched.GetProperty("data").GetProperty("project_name").GetString());
+        AssertBindings(untouched, otherContext);
     }
 
     /// <summary>
-    /// Verifies that incomplete bind and unbind requests leave the existing active binding with its original owner.
+    /// Verifies that every existing-project mutation requires a matching exact active context and observed project UUID.
     /// </summary>
-    /// <returns>A task that completes after verifying the stored binding after each rejected request.</returns>
+    /// <param name="tool">The administration mutation to exercise.</param>
+    /// <returns>A task completing after verifying both projects remain unchanged.</returns>
     [TestMethod]
-    public async Task MalformedBindingMutationsPreserveBinding()
+    [DataRow("rename_project")]
+    [DataRow("archive_project")]
+    [DataRow("reactivate_project")]
+    [DataRow("bind_context")]
+    [DataRow("unbind_context")]
+    [DataRow("delete_project")]
+    public async Task AdministrativeMutationsRejectUnboundAndMismatchedTargets(string tool)
     {
-        const string context = "chat:Existing";
         await using var host = await Fixture.StartAsync();
         using var client = host.CreateClient();
-        var id = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "existing" }));
-        await CallToolAsync(client, "bind_context", new { context_id = context, project_id = id });
-        foreach (var (tool, arguments, error) in new (string, object, string)[]
+        const string context = "chat:Existing";
+        const string other = "chat:Other";
+        var first = await CallToolAsync(client, "create_project", new { context_id = context, project_name = "existing" });
+        var second = await CallToolAsync(client, "create_project", new { context_id = other, project_name = "other" });
+        var id = ProjectId(first);
+        var otherId = ProjectId(second);
+        object Args(string key, string expected) => tool switch
         {
-            ("bind_context", new { project_id = id }, "INVALID_CONTEXT"),
-            ("bind_context", new { context_id = "chat:New" }, "INVALID_ARGUMENT"),
-            ("unbind_context", new { }, "INVALID_CONTEXT")
-        })
-        {
-            await CallToolAsync(client, tool, arguments, error: error);
-            var bindings = await CallToolAsync(client, "list_context_bindings", new { });
-            var remaining = bindings.GetProperty("data").GetProperty("bindings").EnumerateArray().Single();
-            Assert.AreEqual(id, remaining.GetProperty("project_id").GetString());
-            Assert.AreEqual(context, remaining.GetProperty("context_id").GetString());
-            Assert.IsTrue(remaining.GetProperty("active").GetBoolean());
-        }
+            "rename_project" => new { context_id = key, expected_project_id = expected, project_name = "wrong" },
+            "bind_context" => new { context_id = key, expected_project_id = expected, new_context_id = "chat:New" },
+            _ => new { context_id = key, expected_project_id = expected }
+        };
+        await CallToolAsync(client, tool, Args(context, otherId), error: "PROJECT_MISMATCH");
+        await CallToolAsync(client, tool, Args("chat:Unknown", id), error: "CONTEXT_UNBOUND");
+        await CallToolAsync(client, tool, Args(context, "bad-id"), error: "INVALID_ARGUMENT");
+        Assert.IsTrue(JsonElement.DeepEquals(first, await CallToolAsync(client, "resolve_context", new { context_id = context })));
+        Assert.IsTrue(JsonElement.DeepEquals(second, await CallToolAsync(client, "resolve_context", new { context_id = other })));
     }
 
     /// <summary>
-    /// Verifies that project and binding changes preserve exact routing and isolation across the project lifecycle.
+    /// Verifies that context-scoped administration returns complete project-local snapshots and preserves the last active binding.
     /// </summary>
-    /// <returns>A task that completes after verifying the workflow through MCP.</returns>
+    /// <returns>A task completing after creation, binding, archival, reassignment and deletion checks.</returns>
     [TestMethod]
     public async Task AdministrationWorkflow()
     {
         await using var fixture = await Fixture.StartAsync();
         using var client = fixture.CreateClient();
-        var created = await CallToolAsync(client, "create_project", new { project_name = "a" });
-        Assert.AreEqual("active", created.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
+        const string firstContext = "chat:Portal";
+        const string secondContext = "chat:portal";
+        const string git = "git:github.com/Org/Repo";
+        const string otherGit = "git:github.com/org/repo";
+        var created = await CallToolAsync(client, "create_project", new { context_id = firstContext, project_name = "a" });
         var a = ProjectId(created);
-
-        var b = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "b" }));
-
+        var b = ProjectId(await CallToolAsync(client, "create_project", new { context_id = secondContext, project_name = "b" }));
         Assert.AreNotEqual(a, b);
         Assert.AreNotEqual(Guid.Empty, Guid.Parse(a));
-        await CallToolAsync(client, "create_project", new { project_name = "a" }, error: "ALREADY_EXISTS");
-
-        await CallToolAsync(client, "create_project", new { project_name = "injected", project_id = a, project_path = fixture.Root }, error: "INVALID_ARGUMENT");
-
-        var first = await CallToolAsync(client, "bind_context", new { context_id = "chat:Portal", project_id = a });
-
+        AssertBindings(created, firstContext);
+        var args = new { context_id = firstContext, expected_project_id = a };
+        var bindArgs = new { args.context_id, args.expected_project_id, new_context_id = git };
+        await CallToolAsync(client, "unbind_context", args, error: "LAST_BINDING");
+        var first = await CallToolAsync(client, "bind_context", bindArgs);
         Assert.IsTrue(first.GetProperty("data").GetProperty("changed").GetBoolean());
-        var same = await CallToolAsync(client, "bind_context", new { context_id = "chat:Portal", project_id = a });
-
+        Assert.AreEqual(git, first.GetProperty("data").GetProperty("context_id").GetString());
+        AssertBindings(first, firstContext, git);
+        var same = await CallToolAsync(client, "bind_context", bindArgs);
         Assert.IsFalse(same.GetProperty("data").GetProperty("changed").GetBoolean());
-        await CallToolAsync(client, "bind_context", new { context_id = "chat:Portal", project_id = b }, error: "CONFLICT");
-
-        await CallToolAsync(client, "bind_context", new { context_id = "chat:portal", project_id = b });
-
-        await CallToolAsync(client, "bind_context", new { context_id = "local:Workspace", project_id = a });
-
-        await CallToolAsync(client, "bind_context", new { context_id = "git:github.com/Org/Repo", project_id = a });
-
-        await CallToolAsync(client, "bind_context", new { context_id = "git:github.com/org/repo", project_id = b });
-
-        Assert.AreEqual(a, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "chat:Portal" })));
-
-        Assert.AreEqual(b, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "chat:portal" })));
-
+        AssertBindings(same, firstContext, git);
+        await CallToolAsync(client, "bind_context", bindArgs with { context_id = secondContext, expected_project_id = b }, error: "CONFLICT");
+        await CallToolAsync(client, "bind_context", new { context_id = secondContext, expected_project_id = b, new_context_id = otherGit });
+        var resolved = await CallToolAsync(client, "resolve_context", new { context_id = git });
+        Assert.AreEqual(a, ProjectId(resolved));
+        AssertBindings(resolved, firstContext, git);
         await CallToolAsync(client, "resolve_context", new { context_id = "chat:PORTAL" }, error: "CONTEXT_UNBOUND");
-
         await CallToolAsync(client, "resolve_context", new { context_id = "git:GITHUB.COM/Org/Repo" }, error: "CONTEXT_UNBOUND");
-
         await CallToolAsync(client, "resolve_context", new { context_id = "LOCAL:Workspace" }, error: "INVALID_CONTEXT");
+        var archived = await CallToolAsync(client, "archive_project", args);
+        Assert.AreEqual("archived", archived.GetProperty("data").GetProperty("status").GetString());
+        AssertBindings(archived, firstContext, git);
+        Assert.IsFalse((await CallToolAsync(client, "archive_project", args)).GetProperty("data").GetProperty("changed").GetBoolean());
+        resolved = await CallToolAsync(client, "resolve_context", new { context_id = firstContext });
+        Assert.AreEqual("archived", resolved.GetProperty("data").GetProperty("status").GetString());
+        AssertBindings(resolved, firstContext, git);
+        await CallToolAsync(client, "list_memories", new { context_id = firstContext }, error: "PROJECT_ARCHIVED");
+        await CallToolAsync(client, "bind_context", bindArgs with { new_context_id = "local:Workspace" });
+        var removed = await CallToolAsync(client, "unbind_context", args);
+        Assert.AreEqual(firstContext, removed.GetProperty("data").GetProperty("context_id").GetString());
+        Assert.AreEqual("archived", removed.GetProperty("data").GetProperty("status").GetString());
+        AssertBindings(removed, git, "local:Workspace");
+        await CallToolAsync(client, "resolve_context", new { context_id = firstContext }, error: "CONTEXT_UNBOUND");
+        await CallToolAsync(client, "unbind_context", new { context_id = "local:Workspace", expected_project_id = a });
+        await CallToolAsync(client, "unbind_context", new { context_id = git, expected_project_id = a }, error: "LAST_BINDING");
+        await CallToolAsync(client, "bind_context", new { context_id = secondContext, expected_project_id = b, new_context_id = firstContext });
+        Assert.AreEqual(b, ProjectId(await CallToolAsync(client, "resolve_context", new { context_id = firstContext })));
+        var active = await CallToolAsync(client, "reactivate_project", new { context_id = git, expected_project_id = a });
+        Assert.AreEqual("active", active.GetProperty("data").GetProperty("status").GetString());
+        AssertBindings(active, git);
+        var deleted = await CallToolAsync(client, "delete_project", new { context_id = git, expected_project_id = a });
+        Assert.AreEqual(a, ProjectId(deleted));
+        Assert.AreEqual("a", deleted.GetProperty("data").GetProperty("project_name").GetString());
+        Assert.IsTrue(deleted.GetProperty("data").GetProperty("deleted").GetBoolean());
+        await CallToolAsync(client, "resolve_context", new { context_id = git }, error: "CONTEXT_UNBOUND");
+        AssertBindings(await CallToolAsync(client, "resolve_context", new { context_id = secondContext }), firstContext, secondContext, otherGit);
+    }
 
-        await CallToolAsync(client, "bind_context", new { context_id = "chat:Missing", project_id = Guid.NewGuid().ToString("D") }, error: "PROJECT_NOT_FOUND");
-
-        await CallToolAsync(client, "bind_context", new { context_id = "chat:Missing", project_id = "bad-id" }, error: "INVALID_ARGUMENT");
-
-        await CallToolAsync(client, "unbind_context", new { context_id = "chat:Missing" }, error: "CONTEXT_UNBOUND");
-
-        var page = await CallToolAsync(client, "list_projects", new { limit = 1 });
-
-        Assert.IsTrue(page.GetProperty("data").GetProperty("has_more").GetBoolean());
-        Assert.AreEqual(a, page.GetProperty("data").GetProperty("projects")[0].GetProperty("project_id").GetString());
-        Assert.AreEqual("active", page.GetProperty("data").GetProperty("projects")[0].GetProperty("status").GetString());
-        var next = await CallToolAsync(client, "list_projects", new { limit = 1, offset = 1 });
-
-        Assert.IsFalse(next.GetProperty("data").GetProperty("has_more").GetBoolean());
-        Assert.AreEqual(b, next.GetProperty("data").GetProperty("projects")[0].GetProperty("project_id").GetString());
-        await CallToolAsync(client, "list_projects", new { limit = 201 }, error: "INVALID_ARGUMENT");
-
-        await CallToolAsync(client, "list_projects", new { offset = -1 }, error: "INVALID_ARGUMENT");
-
-        var bindings = await CallToolAsync(client, "list_context_bindings", new { project_id = a });
-
-        Assert.AreEqual(3, bindings.GetProperty("data").GetProperty("bindings").GetArrayLength());
-        Assert.IsTrue(bindings.GetProperty("data").GetProperty("bindings").EnumerateArray().All(binding => binding.GetProperty("project_id").GetString() == a));
-        var archived = await CallToolAsync(client, "archive_project", new { project_id = a });
-
-        Assert.AreEqual(a, ProjectId(archived));
-        Assert.AreEqual("archived", archived.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
-        var archivedPage = await CallToolAsync(client, "list_projects", new { limit = 1 });
-        Assert.AreEqual(a, archivedPage.GetProperty("data").GetProperty("projects")[0].GetProperty("project_id").GetString());
-        Assert.AreEqual("archived", archivedPage.GetProperty("data").GetProperty("projects")[0].GetProperty("status").GetString());
-        Assert.IsFalse((await CallToolAsync(client, "archive_project", new { project_id = a })).GetProperty("data").GetProperty("changed").GetBoolean());
-
-        await CallToolAsync(client, "resolve_context", new { context_id = "chat:Portal" }, error: "PROJECT_ARCHIVED");
-
-        await CallToolAsync(client, "resolve_context", new { context_id = "local:Workspace" }, error: "PROJECT_ARCHIVED");
-
-        await CallToolAsync(client, "bind_context", new { context_id = "chat:New", project_id = a }, error: "PROJECT_ARCHIVED");
-
-        Assert.AreEqual(b, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "chat:portal" })));
-
-        Assert.AreEqual(3, (await CallToolAsync(client, "list_context_bindings", new { project_id = a })).GetProperty("data").GetProperty("bindings").GetArrayLength());
-
-        var reactivated = await CallToolAsync(client, "reactivate_project", new { project_id = a });
-        Assert.AreEqual(a, ProjectId(reactivated));
-        Assert.AreEqual("active", reactivated.GetProperty("data").GetProperty("project").GetProperty("status").GetString());
-
-        Assert.AreEqual(a, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "chat:Portal" })));
-
-        await CallToolAsync(client, "unbind_context", new { context_id = "chat:Portal" });
-
-        await CallToolAsync(client, "resolve_context", new { context_id = "chat:Portal" }, error: "CONTEXT_UNBOUND");
-
-        await CallToolAsync(client, "bind_context", new { context_id = "chat:Portal", project_id = b });
-
-        Assert.AreEqual(b, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "chat:Portal" })));
-
-        Assert.AreEqual(a, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "git:github.com/Org/Repo" })));
-
-        Assert.AreEqual(2, (await CallToolAsync(client, "list_projects", new { })).GetProperty("data").GetProperty("projects").GetArrayLength());
+    /// <summary>
+    /// Verifies that removed global inventory tools cannot be called through the MCP endpoint.
+    /// </summary>
+    /// <param name="tool">The retired tool name.</param>
+    /// <returns>A task completing after checking the rejected invocation.</returns>
+    [TestMethod]
+    [DataRow("list_projects")]
+    [DataRow("list_context_bindings")]
+    public async Task GlobalInventoryIsNotCallable(string tool)
+    {
+        await using var host = await Fixture.StartAsync();
+        using var client = host.CreateClient();
+        await CallToolAsync(client, "create_project", new { context_id = "chat:Private", project_name = "private" });
+        using var response = await SendToolAsync(client, tool, new { }, "2025-11-25");
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var message = await ReadMessageAsync(response);
+        Assert.IsTrue(message.TryGetProperty("error", out _) || message.GetProperty("result").GetProperty("isError").GetBoolean());
+        Assert.IsFalse(message.GetRawText().Contains("chat:Private", StringComparison.Ordinal));
     }
 
     /// <summary>
     /// Verifies that real host restarts preserve project IDs, bindings and archival restrictions.
     /// </summary>
-    /// <param name="archived">Whether the project is archived before the host restarts.</param>
-    /// <returns>A task that completes when the test has verified that real host restarts preserve project IDs, bindings and archival restrictions.</returns>
+    /// <param name="archived">Whether the project is archived before restart.</param>
+    /// <returns>A task completing after checking the recovered route and note access.</returns>
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task RestartPreservesRouting(bool archived)
     {
         var root = Fixture.CreateRoot();
+        const string context = "local:Restart";
         try
         {
             string id;
             await using (var first = await Fixture.StartAsync(root: root, ownsRoot: false))
             {
                 using var client = first.CreateClient();
-                id = ProjectId(await CallToolAsync(client, "create_project", new { project_name = "restart" }));
-
-                await CallToolAsync(client, "bind_context", new { context_id = "local:Restart", project_id = id });
-
+                id = ProjectId(await CallToolAsync(client, "create_project", new { context_id = context, project_name = "restart" }));
                 if (archived)
                 {
-                    await CallToolAsync(client, "archive_project", new { project_id = id });
+                    await CallToolAsync(client, "archive_project", new { context_id = context, expected_project_id = id });
                 }
             }
 
             await using (var second = await Fixture.StartAsync(root: root, ownsRoot: false))
             {
                 using var client = second.CreateClient();
-                var resolved = await CallToolAsync(client, "resolve_context", new { context_id = "local:Restart" }, error: archived ? "PROJECT_ARCHIVED" : null);
-
-                if (!archived)
-                {
-                    Assert.AreEqual(id, ResolvedId(resolved));
-                }
-
-                await CallToolAsync(client, "reactivate_project", new { project_id = id });
-
-                Assert.AreEqual(id, ResolvedId(await CallToolAsync(client, "resolve_context", new { context_id = "local:Restart" })));
+                var resolved = await CallToolAsync(client, "resolve_context", new { context_id = context });
+                Assert.AreEqual(id, ProjectId(resolved));
+                Assert.AreEqual(archived ? "archived" : "active", resolved.GetProperty("data").GetProperty("status").GetString());
+                AssertBindings(resolved, context);
+                await CallToolAsync(client, "list_memories", new { context_id = context }, error: archived ? "PROJECT_ARCHIVED" : null);
+                await CallToolAsync(client, "reactivate_project", new { context_id = context, expected_project_id = id });
+                Assert.AreEqual(id, ProjectId(await CallToolAsync(client, "resolve_context", new { context_id = context })));
             }
         }
         finally
@@ -393,9 +375,14 @@ public sealed class AdministrationToolsTests : ServerHostTestBase
 
     #region Private Methods
 
-    private static string ProjectId(JsonElement response) => response.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString()!;
+    private static string ProjectId(JsonElement response) => response.GetProperty("data").GetProperty("project_id").GetString()!;
 
-    private static string ResolvedId(JsonElement response) => response.GetProperty("data").GetProperty("project_id").GetString()!;
+    private static void AssertBindings(JsonElement response, params string[] expected)
+    {
+        var bindings = response.GetProperty("data").GetProperty("bindings").EnumerateArray().ToArray();
+        CollectionAssert.AreEqual(expected.OrderBy(context => context, StringComparer.Ordinal).ToArray(), bindings.Select(binding => binding.GetProperty("context_id").GetString()).ToArray());
+        Assert.IsTrue(bindings.All(binding => binding.GetProperty("active").GetBoolean()));
+    }
 
     #endregion
 

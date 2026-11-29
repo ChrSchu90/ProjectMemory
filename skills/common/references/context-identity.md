@@ -10,7 +10,7 @@ Every project-scoped memory call requires a configured, **exact, case-sensitive*
 
 The suffix contains 1-255 visible ASCII characters. Preserve the **entire** supplied value, including suffix case, punctuation, and path case. Do not trim, case-fold, transliterate, silently repair, synthesize, or translate an incoming context ID. `chat:MyProject` and `chat:myproject` are different keys. The server does not canonicalize an already supplied key.
 
-A registered binding maps one exact context key to one server-issued internal project UUID. Multiple different keys can explicitly bind to the **same** project UUID; this is a many-to-one configuration, not a way to infer or create aliases. Project UUIDs identify administration targets and pin the intended project for memory mutations, whereas note identity is an exact project-relative Markdown path.
+A registered binding maps one exact context key to one server-issued internal project UUID. Multiple different keys can explicitly bind to the **same** project UUID; this is a many-to-one configuration, not a way to infer or create aliases. Project UUIDs pin the intended project for memory and administrative mutations, whereas note identity is an exact project-relative Markdown path.
 
 ## Explicit project or chat context
 
@@ -31,7 +31,7 @@ Associated repository contexts:
 
 These three illustrative values may be independently bound to one internal project, but listing them neither establishes bindings nor authorizes switching away from the explicitly selected primary web-chat context.
 
-Use `resolve_context(context_id)` for read-only routing diagnostics when the tool is available; a separate resolve call is not required before each memory operation because the server revalidates on access. Successful memory results include `project_id`, even for empty lists and searches. Keep that UUID associated with the original context and use it as `expected_project_id` for all five memory mutations; for update, patch, move and delete use the UUID from the read of the intended source note. `list_context_bindings` is also read-only administration; its output must never become an excuse to select another project by guesswork.
+Use `resolve_context(context_id)` to inspect an active binding, the selected project status and its complete binding list; a separate resolve call is not required before each memory operation because the server revalidates on access. Successful memory results include `project_id`, even for empty lists and searches. Keep that UUID associated with the original context and use it as `expected_project_id` for all five memory mutations; for update, patch, move and delete use the UUID from the read of the intended source note. For existing-project administration, use a known binding of that project and its verified UUID. Create a project with its first binding, then add further bindings through an existing one. Bind a replacement before removing the last active binding.
 
 ## Repository-oriented coding clients
 
@@ -48,4 +48,4 @@ Do not apply Git URL canonicalization to an **already provided** `context_id`; t
 
 `context_id` is **routing metadata only**, not proof of caller identity, project entitlement, or authorization. The expected project UUID is a routing precondition, not authentication or authorization either. The service assumes protected access to a trusted personal deployment; application-level per-user or per-project permission checks are not provided by a context string.
 
-Renaming a project with explicit approval changes only its display name, not its UUID, storage or context bindings. An archived project rejects ordinary memory operations. Errors such as `INVALID_CONTEXT`, `CONTEXT_UNBOUND`, `PROJECT_MISMATCH`, `PROJECT_ARCHIVED`, `PROJECT_BLOCKED`, and `PROJECT_NOT_FOUND` are not permissions to probe other IDs. Do not auto-create projects, bind contexts, unbind an existing context, or move it to another project. Explicit project/context administration is separate from scoped memory access: read-only diagnostics can be used when relevant, and mutations require target-specific approval. A missing active memory context does not prevent an independently authorized administrative request.
+An archived project rejects ordinary memory operations but remains administrable through its bindings. For a missing, invalid, unbound or blocked context, stop affected memory operations. Do not automatically create or change bindings. Administrative mutations require explicit target-specific approval; see [MCP interface](mcp-interface.md) for the context-scoped contract and [Errors](errors.md) for recovery.

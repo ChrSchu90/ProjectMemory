@@ -28,11 +28,12 @@ This is an **illustrative documented error shape**, not a recorded invocation. `
 | `PROJECT_NOT_FOUND` | Target project does not exist; ask an authorized operator to investigate. |
 | `PROJECT_MISMATCH` | The active binding selects a different project from `expected_project_id`; stop the pending mutation and verify the intended target. Never substitute a new UUID to retry an old mutation. |
 | `PROJECT_ARCHIVED` | Ordinary memory operations disabled; reactivation requires approval. |
-| `PROJECT_BLOCKED` | Project deletion is pending; stop ordinary operations. |
+| `PROJECT_BLOCKED` | Project deletion is pending; stop ordinary operations. An explicitly approved deletion may resume with the same context and expected UUID. |
+| `LAST_BINDING` | Removing the last active binding is forbidden. Bind a replacement first or explicitly delete the project. |
 | `RECOVERY_REQUIRED` | Deletion recovery remains blocked; refer to operator. |
 | `INVALID_ARGUMENT` | Invalid or incompatible tool parameters; correct against the documented schema. For read continuations, use the returned byte offset and the original line range. |
 | `ALREADY_EXISTS` | Creation, destination-path or project-name collision; inspect the exact target and reconcile instead of overwriting. |
-| `CONFLICT` | Current file hash or state differs; read current state and reconcile before safe retry. |
+| `CONFLICT` | Current file hash or state differs, or the requested context is already registered incompatibly; reconcile before safe retry. |
 | `INVALID_PATH` | Invalid exact project-relative Markdown path; correct deliberately. |
 | `UNSAFE_PATH` | Unsafe storage entry or path; stop and escalate, do not bypass validation. |
 | `MEMORY_NOT_FOUND` | Exact note absent; check scope/name with user, not another project. |
@@ -79,9 +80,9 @@ The reason identifies the particular check that refused the operation, not the t
 
 **Project mismatch:** Stop scoped mutations based on the obsolete route. Verify the intended project with the user or trusted task configuration. A new UUID requires a newly justified operation, not an automatic retry.
 
-**Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/patch/move/delete or project rename failed. Inspect the exact target via `read_memory` or appropriate inventory when possible and verify both the original project UUID and current state. If the binding changed or cannot be resolved, the original mutation outcome remains unknown. For a move, verify both paths and the original UUID/hash. For a project rename, verify the actual display name by UUID using `list_projects`. Do not blindly repeat a mutation or claim it succeeded.
+**Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/patch/move/delete or project rename failed. Inspect the exact target via `read_memory` or `resolve_context` when possible and verify both the original project UUID and current state. If the binding changed or cannot be resolved, the original mutation outcome remains unknown. For a move, verify both paths and the original UUID/hash. For a project rename or status/binding change, resolve a still-known active binding and verify the UUID and actual project state. For deletion, an unbound context alone is not proof of success; if pending, resume only with the same context and expected UUID after approval. Do not blindly repeat a mutation or claim it succeeded.
 
-**Unbound/archived context:** Stop scoped memory operations in that context and continue the user's main task without memory if practical. Administrative read-only diagnostics (`resolve_context`, `list_projects`, `list_context_bindings`) may help an operator, but never authorize you to select a different project.
+**Unbound/archived context:** Stop scoped memory operations in that context and continue the user's main task without memory if practical. Use `resolve_context` for the exact known context to inspect project state.
 
 **Search limit or failure:** Use the reported reason to narrow the scan scope or pattern, reduce requested context where appropriate, or report the issue to the operator. Retry only when justified, under the same context, or describe the limitation. For response size alone, request fewer rows or a compact projection. See [Search](search.md). For a genuinely successful empty search, try different wording, remove unnecessary filters, or use `list_memories` when further retrieval would be useful. Do not create duplicate notes based only on one narrowly worded query. `has_more` indicates paginated results; `limited_by_request` indicates a requested per-file hit cap. Neither a partial result nor a failed scan is exhaustive.
 

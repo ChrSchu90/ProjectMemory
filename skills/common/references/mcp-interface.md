@@ -4,13 +4,13 @@
 
 - [Envelope and transport](#envelope-and-transport)
 - [Eight project-scoped memory tools](#eight-project-scoped-memory-tools)
-- [Ten administrative tools](#ten-administrative-tools)
+- [Eight administrative tools](#eight-administrative-tools)
 - [Result payloads](#result-payloads)
 - [Use restrictions](#use-restrictions)
 
 ## Envelope and transport
 
-The current .NET service exposes **exactly 18 public MCP tools**: 8 memory tools and 10 administrative tools. It uses a versioned structured application envelope, serialized with snake_case fields, and a matching JSON text fallback:
+The current .NET service exposes **exactly 16 public MCP tools**: 8 memory tools and 8 administrative tools. It uses a versioned structured application envelope, serialized with snake_case fields, and a matching JSON text fallback:
 
 ```json
 {
@@ -63,22 +63,22 @@ Every successful read includes the whole-file `content_hash`, `total_bytes` (ori
 
 For continuation, keep the exact context, path and original line selection; use the returned `next_byte_offset` as `byte_offset`. Choose a smaller `max_bytes` if a client truncates the response. Each call reads the current file, not a server-side snapshot. Require the same project UUID, path, hash and total byte size, with no gaps or overlaps. For a full-file update, prefer an untruncated default read or assemble every byte from offset zero through `total_bytes`. See [Note operations](notes.md) for safe recovery and completeness checks.
 
-## Ten administrative tools
+## Eight administrative tools
 
 | Tool | Required inputs | Supported optional inputs | Effect / approval |
 | --- | --- | --- | --- |
-| `list_projects` | None | `offset=0`, `limit=50` | Read-only active/archived project inventory. |
-| `create_project` | `project_name` | None | Creates an active project with a server-issued UUID; explicit approval required. |
-| `rename_project` | `project_id`, `project_name` | None | Changes only the exact display name of an active or archived project; explicit approval required. |
-| `archive_project` | `project_id` | None | Archives a project, preserving files/bindings; explicit approval required. |
-| `reactivate_project` | `project_id` | None | Reactivates an archived project; explicit approval required. |
-| `delete_project` | `project_id` | None | **Single-call, permanently destructive** project deletion; specific explicit approval required. |
-| `resolve_context` | `context_id` | None | Read-only exact binding/project resolution. |
-| `list_context_bindings` | None | `project_id`, `offset=0`, `limit=50` | Read-only bindings inventory; optional filter by UUID. |
-| `bind_context` | `context_id`, `project_id` | None | Explicitly binds/affirms one key to an active project; approval required. |
-| `unbind_context` | `context_id` | None | Removes one exact binding, preserving its project; approval required. |
+| `resolve_context` | `context_id` | None | Read-only project status and all bindings for one exact active binding. |
+| `create_project` | `context_id`, `project_name` | None | Creates an active project and its initial active binding atomically; explicit approval required. |
+| `rename_project` | `context_id`, `expected_project_id`, `project_name` | None | Changes only the exact display name; explicit approval required. |
+| `archive_project` | `context_id`, `expected_project_id` | None | Archives a project, preserving files/bindings; explicit approval required. |
+| `reactivate_project` | `context_id`, `expected_project_id` | None | Reactivates an archived project; explicit approval required. |
+| `bind_context` | `context_id`, `expected_project_id`, `new_context_id` | None | Adds or confirms another exact binding to the selected project; explicit approval required. |
+| `unbind_context` | `context_id`, `expected_project_id` | None | Removes the named binding, retaining at least one active binding; explicit approval required. |
+| `delete_project` | `context_id`, `expected_project_id` | None | **Single-call, permanently destructive** project deletion; specific explicit approval required. |
 
-`project_id` is a server-issued immutable UUID in hyphenated form. `project_name` is a display name of 1-255 characters, not a host path. `rename_project` uses the same case-sensitive name validation and uniqueness rules as `create_project`; an identical name returns `changed: false`, a name owned by another project returns `ALREADY_EXISTS`, and pending deletion blocks the operation. UUID, bindings, files and lifecycle state are unchanged. Paged administration tools accept `limit` 1-200 and nonnegative `offset`.
+The exact context selects the project. `expected_project_id` pins existing-project mutations to the previously observed server-issued UUID; it cannot select a project by itself. `project_name` is a display name of 1-255 characters, not a host path. Creation and rename use the same case-sensitive name uniqueness rules (`ALREADY_EXISTS`); a context already registered to a project prevents creation (`CONFLICT`). All active and archived projects can be administered through an active binding. Ordinary memory tools still reject archived projects. Pending deletion blocks other administration (`PROJECT_BLOCKED`); the same context and expected UUID may resume that deletion. No global project or binding inventory is exposed over MCP.
+
+To add a binding, resolve a known context of the intended project, then supply the exact additional `new_context_id` with the verified UUID. Binding an already active key of that project succeeds with `changed: false`; another owner or inactive existing registration returns `CONFLICT` without reassignment. To remove a binding, use that exact key as `context_id` and the expected UUID. Removing the last active binding returns `LAST_BINDING`; add a replacement first or explicitly delete the project. Inactive bindings do not count toward the minimum. An unbound context cannot select an existing project for administration. Identical rename/status changes succeed with `changed: false`.
 
 **Annotations from the current source:** `update_memory`, `patch_memory`, `move_memory`, `delete_memory`, `unbind_context`, and `delete_project` are marked `Destructive = true`; `delete_project` has **no second server-side confirmation challenge** and the client may not show a dialog. Other project lifecycle, rename and binding modifications are not marked destructive by the MCP tool but still require explicit user authorization under this skill's policy. Never treat an annotation as the only authorization rule.
 
@@ -90,21 +90,16 @@ The code declares these exact snake_case success field groups:
 - `read_memory`: `data.project_id`, `path`, `content_hash`, `content`, `total_bytes`, `byte_offset`, `returned_bytes`, `is_complete`, `next_byte_offset` (integer or null).
 - `create_memory`, `update_memory`, `patch_memory`, `move_memory`, `delete_memory`: `data.project_id`, `path`, `content_hash`.
 - `search_memories`: `data.project_id`, `view`, `matches`, `files`, `counts`, `context`, `offset`, `limit`, `has_more`, `limited_by_request`. See [Search](search.md) for nested records.
-- `list_projects`: `data.projects`, `offset`, `limit`, `has_more`. Each project has `project_id`, `project_name`, `status` (`active` or `archived`).
-- `create_project`: `data.project`.
-- `rename_project`, `archive_project`, `reactivate_project`: `data.project`, `changed`.
-- `delete_project`: `data.project_id`.
-- `resolve_context`: `data.context_id`, `project_id`, `project_name`.
-- `list_context_bindings`: `data.bindings`, `offset`, `limit`, `has_more`; each binding has `context_id`, `project_id`, `active`.
-- `bind_context`: `data.context_id`, `project_id`, `changed`.
-- `unbind_context`: `data.context_id`, `changed`.
+- `resolve_context`, `create_project`: `data.context_id`, `project_id`, `project_name`, `status` (`active` or `archived`), `bindings` (all bindings of that project, sorted by exact context ID; each has `context_id`, `active`).
+- `rename_project`, `archive_project`, `reactivate_project`, `bind_context`, `unbind_context`: the same project snapshot plus `changed`. For bind/unbind, the top-level `context_id` identifies the affected binding (which is absent from the remaining binding list after unbind). The snapshot reflects the completed operation; a separate resolve call is unnecessary.
+- `delete_project`: `data.project_id`, `project_name`, `deleted`. Success means files, project and bindings have all been removed (`deleted: true`). An unsuccessful or incomplete deletion has `ok: false` and `data: null`; an unbound context alone does not prove a previous deletion succeeded.
 
 The search output contains only the selected projection and uses project-relative paths; no server-side note title, frontmatter schema, graph metadata, or semantic score is available.
 
 ## Use restrictions
 
 - Scope every memory operation with the **exact** active bound `context_id` determined by the active task environment; do not silently switch between contexts.
-- `resolve_context` is diagnostic, not a substitute for trust in the current instructions or a permission grant.
+- Context IDs are routing selectors, not authentication or permission grants.
 - Do not provision a project or binding from a missing context without a separately authorized administrative request.
 - Do not assume a client's separate native memory feature is disabled or confuse it with this MCP service.
 - Do not invent other section-edit, cross-project move or merge tools, title selectors, alternative checksum inputs, unrestricted file paths, semantic retrieval, or raw ripgrep or Git commands.

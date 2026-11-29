@@ -71,20 +71,23 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
         CollectionAssert.AreEquivalent(new[]
         {
             "archive_project", "bind_context", "create_memory", "create_project", "delete_memory", "delete_project",
-            "list_context_bindings", "list_memories", "list_projects", "patch_memory", "reactivate_project", "read_memory",
+            "list_memories", "patch_memory", "reactivate_project", "read_memory",
             "rename_project", "move_memory", "resolve_context", "search_memories", "unbind_context", "update_memory"
         }, names);
 
-        var first = await CallAsync(client, "create_project", new() { ["project_name"] = "Client workflow A" }, cancellationToken);
-        var second = await CallAsync(client, "create_project", new() { ["project_name"] = "Client workflow B" }, cancellationToken);
-        var firstId = first.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString()!;
-        var secondId = second.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString()!;
+        var first = await CallAsync(client, "create_project", new() { ["context_id"] = FirstContext, ["project_name"] = "Client workflow A" }, cancellationToken);
+        var second = await CallAsync(client, "create_project", new() { ["context_id"] = SecondContext, ["project_name"] = "Client workflow B" }, cancellationToken);
+        var firstId = first.GetProperty("data").GetProperty("project_id").GetString()!;
+        var secondId = second.GetProperty("data").GetProperty("project_id").GetString()!;
         Assert.AreNotEqual(firstId, secondId);
         Assert.AreNotEqual(Guid.Empty, Guid.Parse(firstId));
         Assert.AreNotEqual(Guid.Empty, Guid.Parse(secondId));
 
-        await CallAsync(client, "bind_context", new() { ["context_id"] = FirstContext, ["project_id"] = firstId }, cancellationToken);
-        await CallAsync(client, "bind_context", new() { ["context_id"] = SecondContext, ["project_id"] = secondId }, cancellationToken);
+        const string gitContext = "git:github.com/Org/Workflow";
+        var bound = await CallAsync(client, "bind_context", new() { ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["new_context_id"] = gitContext }, cancellationToken);
+        Assert.AreEqual(gitContext, bound.GetProperty("data").GetProperty("context_id").GetString());
+        Assert.AreEqual(2, bound.GetProperty("data").GetProperty("bindings").GetArrayLength());
+        Assert.AreEqual(firstId, (await CallAsync(client, "resolve_context", new() { ["context_id"] = gitContext }, cancellationToken)).GetProperty("data").GetProperty("project_id").GetString());
 
         const string content = "# Session\nissue: PM-42\nKeep this note.\n";
         const string otherContent = "# Other\nissue: PM-42\nDifferent project.\n";
@@ -177,9 +180,9 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
         found = await CallAsync(client, "search_memories", search, cancellationToken);
         Assert.AreEqual(0, found.GetProperty("data").GetProperty("matches").GetArrayLength());
 
-        var renamed = await CallAsync(client, "rename_project", new() { ["project_id"] = firstId, ["project_name"] = "Renamed workflow A" }, cancellationToken);
+        var renamed = await CallAsync(client, "rename_project", new() { ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["project_name"] = "Renamed workflow A" }, cancellationToken);
         Assert.IsTrue(renamed.GetProperty("data").GetProperty("changed").GetBoolean());
-        Assert.AreEqual(firstId, renamed.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString());
+        Assert.AreEqual(firstId, renamed.GetProperty("data").GetProperty("project_id").GetString());
         var resolved = await CallAsync(client, "resolve_context", new() { ["context_id"] = FirstContext }, cancellationToken);
         Assert.AreEqual("Renamed workflow A", resolved.GetProperty("data").GetProperty("project_name").GetString());
         Assert.AreEqual(replacement, await File.ReadAllTextAsync(file, cancellationToken));
@@ -243,9 +246,9 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
         const string original = "# Shared note\nVersion zero.\n";
         const string firstUpdate = "# Shared note\nWritten by first client.\n";
         const string secondUpdate = "# Shared note\nWritten by second client.\n";
-        var project = await CallAsync(firstClient, "create_project", new() { ["project_name"] = "Concurrent MCP clients" }, cancellationToken);
-        var projectId = project.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString()!;
-        await CallAsync(firstClient, "bind_context", new() { ["context_id"] = contextId, ["project_id"] = projectId }, cancellationToken);
+        var project = await CallAsync(firstClient, "create_project", new() { ["context_id"] = contextId, ["project_name"] = "Concurrent MCP clients" }, cancellationToken);
+        var projectId = project.GetProperty("data").GetProperty("project_id").GetString()!;
+
         var created = await CallAsync(firstClient, "create_memory", new()
         {
             ["context_id"] = contextId, ["expected_project_id"] = projectId, ["path"] = MemoryPath, ["content"] = original
@@ -315,9 +318,9 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
                 });
                 await using var client = await McpClient.CreateAsync(transport, new McpClientOptions { ProtocolVersion = "2026-07-28" }, cancellationToken: cancellationToken);
 
-                var project = await CallAsync(client, "create_project", new() { ["project_name"] = "MCP restart workflow" }, cancellationToken);
-                projectId = project.GetProperty("data").GetProperty("project").GetProperty("project_id").GetString()!;
-                await CallAsync(client, "bind_context", new() { ["context_id"] = contextId, ["project_id"] = projectId }, cancellationToken);
+                var project = await CallAsync(client, "create_project", new() { ["context_id"] = contextId, ["project_name"] = "MCP restart workflow" }, cancellationToken);
+                projectId = project.GetProperty("data").GetProperty("project_id").GetString()!;
+
                 var created = await CallAsync(client, "create_memory", new()
                 {
                     ["context_id"] = contextId, ["expected_project_id"] = projectId, ["path"] = MemoryPath, ["content"] = content
@@ -387,7 +390,7 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
     {
         Assert.AreEqual(expectedError is not null, result.IsError is true, name);
         Assert.IsTrue(result.StructuredContent.HasValue, name);
-        var envelope = result.StructuredContent.Value;
+        var envelope = result.StructuredContent!.Value;
         Assert.AreEqual("1.0", envelope.GetProperty("contract_version").GetString());
         Assert.AreEqual(expectedError is null, envelope.GetProperty("ok").GetBoolean(), name);
         if (expectedError is null)

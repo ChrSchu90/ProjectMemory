@@ -209,5 +209,12 @@ internal enum ErrorCode
     /// </summary>
     [JsonStringEnumMemberName("PATCH_UNAVAILABLE")]
     [Description("The patch executable is unavailable.")]
-    PatchUnavailable
+    PatchUnavailable,
+
+    /// <summary>
+    /// Removing the binding would leave no active context for its project.
+    /// </summary>
+    [JsonStringEnumMemberName("LAST_BINDING")]
+    [Description("The last active context binding cannot be removed. Bind another context first or delete the project.")]
+    LastBinding
 }

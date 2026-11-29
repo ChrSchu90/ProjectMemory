@@ -70,6 +70,7 @@ public sealed class AdministrationErrorTests
             (ErrorCode.PatchLimit, "PATCH_LIMIT", "Patch resource limit reached."),
             (ErrorCode.PatchFailed, "PATCH_FAILED", "Patch could not complete."),
             (ErrorCode.PatchUnavailable, "PATCH_UNAVAILABLE", "The patch executable is unavailable."),
+            (ErrorCode.LastBinding, "LAST_BINDING", "The last active context binding cannot be removed. Bind another context first or delete the project."),
         ];
         CollectionAssert.AreEquivalent(Enum.GetValues<ErrorCode>(), expected.Select(item => item.Code).ToArray());
         var options = AdministrationTools.SerializerOptions;
@@ -97,7 +98,7 @@ public sealed class AdministrationErrorTests
     [TestMethod]
     public void DiagnosticEnumsPreserveWireNames()
     {
-        AssertWireNames<ErrorReason>(
+        AssertWireNames(
         [
             (ErrorReason.DirectoryEntries, "directory_entries"),
             (ErrorReason.DirectoryScanTime, "directory_scan_time"),
@@ -112,7 +113,7 @@ public sealed class AdministrationErrorTests
             (ErrorReason.Deadline, "deadline"),
             (ErrorReason.PatchBytes, "patch_bytes"),
         ]);
-        AssertWireNames<ErrorUnit>(
+        AssertWireNames(
         [
             (ErrorUnit.Entries, "entries"),
             (ErrorUnit.Milliseconds, "milliseconds"),

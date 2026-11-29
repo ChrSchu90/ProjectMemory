@@ -28,5 +28,20 @@ public enum RegistryError
     /// <summary>
     /// The requested project name is already assigned to another project.
     /// </summary>
-    AlreadyExists
+    AlreadyExists,
+
+    /// <summary>
+    /// The exact context has no active binding.
+    /// </summary>
+    ContextUnbound,
+
+    /// <summary>
+    /// The binding belongs to a different project than expected.
+    /// </summary>
+    ProjectMismatch,
+
+    /// <summary>
+    /// Removing the binding would leave no active context.
+    /// </summary>
+    LastBinding
 }

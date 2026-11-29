@@ -232,9 +232,9 @@ public sealed class GitPatchServiceTests
         Assert.AreEqual(ErrorCode.ContentTooLarge, resultLimit.Code);
         Assert.AreEqual(Original, File.ReadAllText(FilePath(fixture, id, Note)));
         var projects = fixture.Services.GetRequiredService<ProjectManager>();
-        Assert.IsTrue((await projects.SetProjectStatusAsync(id.ToString(), ProjectStatus.Archived)).Ok);
+        Assert.IsTrue((await projects.SetProjectStatusAsync(Context, id.ToString(), ProjectStatus.Archived)).Ok);
         Assert.AreEqual(ErrorCode.ProjectArchived, (await service.RunAsync(Context, id.ToString(), hash, Note, Diff(Change), default)).Error!.Code);
-        Assert.IsTrue((await projects.SetProjectStatusAsync(id.ToString(), ProjectStatus.Active)).Ok);
+        Assert.IsTrue((await projects.SetProjectStatusAsync(Context, id.ToString(), ProjectStatus.Active)).Ok);
         foreach (var legacy in new[] { new byte[] { 0 }, new byte[] { 0xff } })
         {
             File.WriteAllBytes(FilePath(fixture, id, Note), legacy);
@@ -395,10 +395,9 @@ public sealed class GitPatchServiceTests
     private static async Task<Guid> RegisterAsync(DatabaseFixture fixture, string context)
     {
         var projects = fixture.Services.GetRequiredService<ProjectManager>();
-        var created = await projects.CreateProjectAsync(context);
+        var created = await projects.CreateProjectAsync(context, context);
         Assert.IsTrue(created.Ok);
-        var id = created.Data!.Project.ProjectId;
-        Assert.IsTrue((await projects.BindAsync(context, id.ToString())).Ok);
+        var id = created.Data!.ProjectId;
         return id;
     }
 

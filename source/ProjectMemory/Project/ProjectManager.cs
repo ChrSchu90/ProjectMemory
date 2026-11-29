@@ -8,10 +8,10 @@ using ProjectMemory.Routing;
 using ProjectMemory.Tools;
 
 /// <summary>
-/// Owns validated project administration and fail-closed routing without implicit binding or project fallback.
+/// Owns context-scoped project administration and fail-closed routing without implicit binding or project fallback.
 /// </summary>
-/// <param name="registry">The existing SQLite registry boundary.</param>
-/// <param name="locks">Coordinates changes to project access with memory operations.</param>
+/// <param name="registry">The SQLite registry boundary.</param>
+/// <param name="locks">Coordinates project administration with memory operations.</param>
 internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks locks)
 {
     #region Static Fields
@@ -33,160 +33,153 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     #region Public Methods
 
     /// <summary>
-    /// Creates an active project with a fresh server-issued immutable ID.
+    /// Creates an active project and its initial active context binding atomically.
     /// </summary>
-    /// <param name="name">The human-readable name to validate and register without deriving a storage path.</param>
+    /// <param name="context">The exact initial context ID.</param>
+    /// <param name="name">The human-readable display name.</param>
     /// <param name="cancellationToken">The token used to cancel project creation.</param>
-    /// <returns>A task containing the new project or an argument-validation or duplicate-name error.</returns>
-    public async Task<AdministrationResponse<ProjectResult>> CreateProjectAsync(string? name, CancellationToken cancellationToken = default)
+    /// <returns>The new project and its binding, or a structured error.</returns>
+    public async Task<AdministrationResponse<ProjectContextResult>> CreateProjectAsync(string? context, string? name, CancellationToken cancellationToken = default)
+    {
+        if (!ContextId.TryParse(context, out var contextId))
+            return AdministrationResponse<ProjectContextResult>.Failure(ErrorCode.InvalidContext);
+        if (!ValidProjectName(name))
+            return AdministrationResponse<ProjectContextResult>.Failure(ErrorCode.InvalidArgument);
+
+        var result = await registry.CreateAsync(Guid.NewGuid(), name!, ProjectStatus.Active, contextId, cancellationToken).ConfigureAwait(false);
+        if (result.Error is { } error)
+            return Failure<ProjectContextResult>(error);
+        var project = result.Value!;
+        return AdministrationResponse<ProjectContextResult>.Success(new ProjectContextResult(contextId.ToString(), project.MemoryProjectId, project.MemoryProjectName, project.Status, [new ProjectBindingDetails(contextId.ToString(), true)]));
+    }
+
+    /// <summary>
+    /// Renames the resolved active or archived project, retaining its identity and bindings.
+    /// </summary>
+    /// <param name="context">An exact active context binding of the project.</param>
+    /// <param name="expectedProjectId">The previously observed project UUID.</param>
+    /// <param name="name">The validated new display name.</param>
+    /// <param name="cancellationToken">Cancellation during admission and the registry transaction.</param>
+    /// <returns>The resulting project snapshot and change flag, or a structured error.</returns>
+    public Task<AdministrationResponse<ProjectChangeResult>> RenameProjectAsync(string? context, string? expectedProjectId, string? name, CancellationToken cancellationToken = default)
     {
         if (!ValidProjectName(name))
-            return AdministrationResponse<ProjectResult>.Failure(ErrorCode.InvalidArgument);
-        try
+            return Task.FromResult(AdministrationResponse<ProjectChangeResult>.Failure(ErrorCode.InvalidArgument));
+        return ChangeProjectAsync(context, expectedProjectId, id => registry.SetProjectNameAsync(id, name!, cancellationToken), cancellationToken);
+    }
+
+    /// <summary>
+    /// Archives or reactivates the resolved project without changing its identity or bindings.
+    /// </summary>
+    /// <param name="context">An exact active context binding of the project.</param>
+    /// <param name="expectedProjectId">The previously observed project UUID.</param>
+    /// <param name="status">The requested lifecycle status.</param>
+    /// <param name="cancellationToken">Cancellation during admission and the registry transaction.</param>
+    /// <returns>The resulting project snapshot and change flag, or a structured error.</returns>
+    public Task<AdministrationResponse<ProjectChangeResult>> SetProjectStatusAsync(string? context, string? expectedProjectId, ProjectStatus status, CancellationToken cancellationToken = default)
+    {
+        return ChangeProjectAsync(context, expectedProjectId, id => registry.SetProjectStatusAsync(id, status, cancellationToken), cancellationToken);
+    }
+
+    /// <summary>
+    /// Adds or confirms an exact binding to the resolved project without retargeting any other project.
+    /// </summary>
+    /// <param name="context">An existing active context binding of the project.</param>
+    /// <param name="expectedProjectId">The previously observed project UUID.</param>
+    /// <param name="newContext">The exact additional context ID.</param>
+    /// <param name="cancellationToken">Cancellation during admission and the binding transaction.</param>
+    /// <returns>The resulting project snapshot and change flag, or a structured error.</returns>
+    public Task<AdministrationResponse<ProjectChangeResult>> BindAsync(string? context, string? expectedProjectId, string? newContext, CancellationToken cancellationToken = default)
+    {
+        if (!ContextId.TryParse(newContext, out var newContextId))
+            return Task.FromResult(AdministrationResponse<ProjectChangeResult>.Failure(ErrorCode.InvalidContext));
+        return RunAdministrativeWriteAsync(context, expectedProjectId, async route =>
         {
-            var project = await registry.CreateAsync(Guid.NewGuid(), name!, ProjectStatus.Active, cancellationToken).ConfigureAwait(false);
-            return AdministrationResponse<ProjectResult>.Success(new ProjectResult(Describe(project)));
-        }
-        catch (ProjectRegistryConflictException)
+            var bindings = await ReadBindingsAsync(route.MemoryProjectId, cancellationToken).ConfigureAwait(false);
+            var change = await registry.BindAsync(newContextId, route.MemoryProjectId, cancellationToken).ConfigureAwait(false);
+            if (change.Error is { } error)
+                return Failure<ProjectChangeResult>(error);
+            if (change.Changed)
+            {
+                bindings = bindings.Append(new ProjectBindingDetails(newContextId.ToString(), true)).OrderBy(binding => binding.ContextId, StringComparer.Ordinal).ToArray();
+            }
+
+            return AdministrationResponse<ProjectChangeResult>.Success(new ProjectChangeResult(newContextId.ToString(), route.MemoryProjectId, route.MemoryProjectName, route.ProjectRoutingStatus, bindings, change.Changed));
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes the exact active binding without leaving its project without an active binding.
+    /// </summary>
+    /// <param name="context">The exact context binding to remove.</param>
+    /// <param name="expectedProjectId">The previously observed owner UUID.</param>
+    /// <param name="cancellationToken">Cancellation during admission and the removal transaction.</param>
+    /// <returns>The remaining project snapshot and change flag, or a structured error.</returns>
+    public Task<AdministrationResponse<ProjectChangeResult>> UnbindAsync(string? context, string? expectedProjectId, CancellationToken cancellationToken = default)
+    {
+        return RunAdministrativeWriteAsync(context, expectedProjectId, async route =>
         {
-            return AdministrationResponse<ProjectResult>.Failure(ErrorCode.AlreadyExists);
-        }
+            var bindings = await ReadBindingsAsync(route.MemoryProjectId, cancellationToken).ConfigureAwait(false);
+            // The source was validated under this project's exclusive guard.
+            var contextId = ContextId.TryParse(context, out var parsed) ? parsed : throw new InvalidOperationException("Invalid validated context.");
+            var change = await registry.UnbindAsync(contextId, route.MemoryProjectId, cancellationToken).ConfigureAwait(false);
+            if (change.Error is { } error)
+                return Failure<ProjectChangeResult>(error);
+            var remaining = bindings.Where(binding => !string.Equals(binding.ContextId, context, StringComparison.Ordinal)).ToArray();
+            return AdministrationResponse<ProjectChangeResult>.Success(new ProjectChangeResult(context!, route.MemoryProjectId, route.MemoryProjectName, route.ProjectRoutingStatus, remaining, change.Changed));
+        }, cancellationToken);
     }
 
     /// <summary>
-    /// Lists projects, including archived projects, using stable bounded pagination.
+    /// Resolves an exact active binding and returns only its project's identity, status and bindings.
     /// </summary>
-    /// <param name="offset">The non-negative number of projects to skip.</param>
-    /// <param name="limit">The requested page size, from 1 through 200.</param>
-    /// <param name="cancellationToken">The token used to cancel the project query.</param>
-    /// <returns>A task containing the project page and pagination metadata, or an invalid-argument error.</returns>
-    public async Task<AdministrationResponse<ProjectListResult>> ListProjectsAsync(int offset = 0, int limit = 50, CancellationToken cancellationToken = default)
+    /// <param name="context">The exact case-sensitive context ID.</param>
+    /// <param name="cancellationToken">Cancellation during routing and shared admission.</param>
+    /// <returns>The active or archived project snapshot, or a structured routing error.</returns>
+    public Task<AdministrationResponse<ProjectContextResult>> ResolveAsync(string? context, CancellationToken cancellationToken = default)
     {
-        if (!ValidPage(offset, limit))
-            return AdministrationResponse<ProjectListResult>.Failure(ErrorCode.InvalidArgument);
-        var rows = await registry.ListProjectsPageAsync(offset, limit + 1, cancellationToken).ConfigureAwait(false);
-        return AdministrationResponse<ProjectListResult>.Success(new ProjectListResult(rows.Take(limit).Select(Describe).ToArray(), offset, limit, rows.Count > limit));
-    }
-
-    /// <summary>
-    /// Lists exact bindings globally or for an explicitly selected project, including archived projects.
-    /// </summary>
-    /// <param name="projectId">The project UUID in hyphenated form, or <see langword="null"/> to list bindings across projects.</param>
-    /// <param name="offset">The non-negative number of bindings to skip.</param>
-    /// <param name="limit">The requested page size, from 1 through 200.</param>
-    /// <param name="cancellationToken">The token used to cancel project validation and the binding query.</param>
-    /// <returns>A task containing the binding page and pagination metadata, or an invalid-argument or missing-project error.</returns>
-    public async Task<AdministrationResponse<ContextBindingListResult>> ListBindingsAsync(string? projectId = null, int offset = 0, int limit = 50, CancellationToken cancellationToken = default)
-    {
-        if (!ValidPage(offset, limit))
-            return AdministrationResponse<ContextBindingListResult>.Failure(ErrorCode.InvalidArgument);
-        Guid? selected = null;
-        if (projectId is not null)
+        return RunAdministrativeAsync(context, null, ProjectAccess.Read, false, async route =>
         {
-            if (!ValidProjectId(projectId, out var id))
-                return AdministrationResponse<ContextBindingListResult>.Failure(ErrorCode.InvalidArgument);
-            if (await registry.FindByMemoryProjectIdAsync(id, cancellationToken).ConfigureAwait(false) is null)
-                return AdministrationResponse<ContextBindingListResult>.Failure(ErrorCode.ProjectNotFound);
-            selected = id;
-        }
-
-        var rows = await registry.ListBindingsPageAsync(selected, offset, limit + 1, cancellationToken).ConfigureAwait(false);
-        return AdministrationResponse<ContextBindingListResult>.Success(new ContextBindingListResult(rows.Take(limit).Select(binding => new ContextBindingDetails(binding.ContextId.ToString(), binding.MemoryProjectId, binding.Status == Status.Active)).ToArray(), offset, limit, rows.Count > limit));
+            var bindings = await ReadBindingsAsync(route.MemoryProjectId, cancellationToken).ConfigureAwait(false);
+            return AdministrationResponse<ProjectContextResult>.Success(new ProjectContextResult(context!, route.MemoryProjectId, route.MemoryProjectName, route.ProjectRoutingStatus, bindings));
+        }, cancellationToken);
     }
 
     /// <summary>
-    /// Renames a project without changing its immutable ID, status, bindings or files.
+    /// Performs the lightweight route lookup used by memory tools, without enumerating bindings.
     /// </summary>
-    /// <param name="projectId">The immutable project UUID in hyphenated form.</param>
-    /// <param name="name">The new exact display name, subject to the creation name rules.</param>
-    /// <param name="cancellationToken">The token used to cancel admission and the transactional name change.</param>
-    /// <returns>A task containing the project and change flag, or a structured validation or registry error.</returns>
-    public async Task<AdministrationResponse<ProjectRenameResult>> RenameProjectAsync(string? projectId, string? name, CancellationToken cancellationToken = default)
-    {
-        if (!ValidProjectId(projectId, out var id) || !ValidProjectName(name))
-            return AdministrationResponse<ProjectRenameResult>.Failure(ErrorCode.InvalidArgument);
-        var change = await locks.RunAsync(id, ProjectAccess.Write, () => registry.SetProjectNameAsync(id, name!, cancellationToken), cancellationToken).ConfigureAwait(false);
-        return change.Error is { } error ? Failure<ProjectRenameResult>(error) : AdministrationResponse<ProjectRenameResult>.Success(new ProjectRenameResult(Describe(change.Value!), change.Changed));
-    }
-
-    /// <summary>
-    /// Archives or reactivates a project idempotently without modifying its bindings.
-    /// </summary>
-    /// <param name="projectId">The immutable project UUID in hyphenated form.</param>
-    /// <param name="status">The active or archived project status requested by the administration tool.</param>
-    /// <param name="cancellationToken">The token used to cancel the transactional status change.</param>
-    /// <returns>A task containing the project and change flag, or an invalid-argument or missing-project error.</returns>
-    public async Task<AdministrationResponse<ProjectStatusResult>> SetProjectStatusAsync(string? projectId, ProjectStatus status, CancellationToken cancellationToken = default)
-    {
-        if (!ValidProjectId(projectId, out var id))
-            return AdministrationResponse<ProjectStatusResult>.Failure(ErrorCode.InvalidArgument);
-        var change = await locks.RunAsync(id, ProjectAccess.Write, () => registry.SetProjectStatusAsync(id, status, cancellationToken), cancellationToken).ConfigureAwait(false);
-        return change.Error is { } error ? Failure<ProjectStatusResult>(error) : AdministrationResponse<ProjectStatusResult>.Success(new ProjectStatusResult(Describe(change.Value!), change.Changed));
-    }
-
-    /// <summary>
-    /// Creates or confirms an exact active binding without silently changing its owner.
-    /// </summary>
-    /// <param name="context">The exact case-sensitive context ID with a supported namespace.</param>
-    /// <param name="projectId">The immutable UUID of the target project in hyphenated form.</param>
-    /// <param name="cancellationToken">The token used to cancel validation and the binding transaction.</param>
-    /// <returns>A task containing the binding and change flag, or a validation, project-availability or binding-conflict error.</returns>
-    public async Task<AdministrationResponse<ContextBindingResult>> BindAsync(string? context, string? projectId, CancellationToken cancellationToken = default)
+    /// <param name="context">The exact context ID used for memory access.</param>
+    /// <param name="cancellationToken">Cancellation during route lookup.</param>
+    /// <returns>The active route or the existing memory routing error.</returns>
+    internal async Task<AdministrationResponse<ProjectRoute>> ResolveMemoryAsync(string? context, CancellationToken cancellationToken = default)
     {
         if (!ContextId.TryParse(context, out var contextId))
-            return AdministrationResponse<ContextBindingResult>.Failure(ErrorCode.InvalidContext);
-        if (!ValidProjectId(projectId, out var id))
-            return AdministrationResponse<ContextBindingResult>.Failure(ErrorCode.InvalidArgument);
-        var change = await locks.RunAsync(id, ProjectAccess.Write, () => registry.BindAsync(contextId, id, cancellationToken), cancellationToken).ConfigureAwait(false);
-        return change.Error is { } error ? Failure<ContextBindingResult>(error) : AdministrationResponse<ContextBindingResult>.Success(new ContextBindingResult(contextId.ToString(), id, change.Changed));
-    }
-
-    /// <summary>
-    /// Removes only the explicitly named binding; an unknown context is an error without side effects.
-    /// </summary>
-    /// <param name="context">The exact case-sensitive context ID whose binding should be removed.</param>
-    /// <param name="cancellationToken">The token used to cancel the binding removal.</param>
-    /// <returns>A task confirming removal or reporting invalid, unbound or deletion-blocked state.</returns>
-    public async Task<AdministrationResponse<ContextUnbindingResult>> UnbindAsync(string? context, CancellationToken cancellationToken = default)
-    {
-        if (!ContextId.TryParse(context, out var contextId))
-            return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.InvalidContext);
-        var binding = await registry.FindBindingAsync(contextId, cancellationToken).ConfigureAwait(false);
-        if (binding is null)
-            return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.ContextUnbound);
-        return await locks.RunAsync(binding.MemoryProjectId, ProjectAccess.Write, async () =>
-        {
-            var current = await registry.FindBindingAsync(contextId, cancellationToken).ConfigureAwait(false);
-            if (current?.MemoryProjectId != binding.MemoryProjectId)
-                return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.ContextUnbound);
-
-            // With the owner rechecked under its exclusive lease, the remaining
-            // delete predicate is the durable deletion block.
-            if (!await registry.TryRemoveBindingAsync(contextId, cancellationToken).ConfigureAwait(false))
-                return AdministrationResponse<ContextUnbindingResult>.Failure(ErrorCode.ProjectBlocked);
-            return AdministrationResponse<ContextUnbindingResult>.Success(new ContextUnbindingResult(contextId.ToString(), true));
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Resolves only the exact active project/binding pair, with no normalization or fallback.
-    /// </summary>
-    /// <param name="context">The exact case-sensitive context ID to resolve without normalization.</param>
-    /// <param name="cancellationToken">The token used to cancel the persisted route lookup.</param>
-    /// <returns>A task containing the resolved project identity, or an invalid-context, unbound-context or archived-project error.</returns>
-    public async Task<AdministrationResponse<ContextResolutionResult>> ResolveAsync(string? context, CancellationToken cancellationToken = default)
-    {
-        if (!ContextId.TryParse(context, out var contextId))
-            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.InvalidContext);
+            return AdministrationResponse<ProjectRoute>.Failure(ErrorCode.InvalidContext);
         var route = await registry.FindRouteAsync(contextId, cancellationToken).ConfigureAwait(false);
         if (route is null)
-            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.ContextUnbound);
-        if (route.ProjectRoutingStatus != ProjectStatus.Active)
-            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.ProjectArchived);
+            return AdministrationResponse<ProjectRoute>.Failure(ErrorCode.ContextUnbound);
+        if (route.ProjectRoutingStatus != ProjectStatus.Active || route.DeletionPending)
+            return AdministrationResponse<ProjectRoute>.Failure(ErrorCode.ProjectArchived);
         if (route.BindingStatus != Status.Active)
-            return AdministrationResponse<ContextResolutionResult>.Failure(ErrorCode.ContextUnbound);
+            return AdministrationResponse<ProjectRoute>.Failure(ErrorCode.ContextUnbound);
+        return AdministrationResponse<ProjectRoute>.Success(route);
+    }
 
-        return AdministrationResponse<ContextResolutionResult>.Success(new ContextResolutionResult(contextId.ToString(), route.MemoryProjectId, route.MemoryProjectName));
+    /// <summary>
+    /// Runs an administrative mutation with the exact route and expected UUID rechecked under exclusive admission.
+    /// </summary>
+    /// <typeparam name="T">The structured result type.</typeparam>
+    /// <param name="context">The exact active context binding.</param>
+    /// <param name="expectedProjectId">The previously observed project UUID.</param>
+    /// <param name="operation">The mutation performed under the revalidated project guard.</param>
+    /// <param name="cancellationToken">Cancellation during routing, admission and mutation.</param>
+    /// <param name="allowPendingDeletion">Whether this operation is allowed to resume an existing deletion intent.</param>
+    /// <returns>The mutation response or a structured routing error.</returns>
+    internal Task<AdministrationResponse<T>> RunAdministrativeWriteAsync<T>(string? context, string? expectedProjectId, Func<ProjectRoute, Task<AdministrationResponse<T>>> operation, CancellationToken cancellationToken, bool allowPendingDeletion = false) where T : class
+    {
+        if (!ValidProjectId(expectedProjectId, out var id))
+            return Task.FromResult(AdministrationResponse<T>.Failure(ErrorCode.InvalidArgument));
+        return RunAdministrativeAsync(context, id, ProjectAccess.Write, allowPendingDeletion, operation, cancellationToken);
     }
 
     /// <summary>
@@ -197,26 +190,63 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     /// <returns>Whether the identifier is valid.</returns>
     internal static bool ValidProjectId(string? value, out Guid id)
     {
-        return Guid.TryParseExact(value, "D", out id) && value!.Length == 36 && id != Guid.Empty;
+        return Guid.TryParseExact(value, "D", out id) && value.Length == 36 && id != Guid.Empty;
     }
 
     #endregion
 
     #region Private Methods
 
+    private async Task<AdministrationResponse<T>> RunAdministrativeAsync<T>(string? context, Guid? expectedProjectId, ProjectAccess access, bool allowPendingDeletion, Func<ProjectRoute, Task<AdministrationResponse<T>>> operation, CancellationToken cancellationToken) where T : class
+    {
+        if (!ContextId.TryParse(context, out var contextId))
+            return AdministrationResponse<T>.Failure(ErrorCode.InvalidContext);
+        var initial = await registry.FindRouteAsync(contextId, cancellationToken).ConfigureAwait(false);
+        if (initial is null || initial.BindingStatus != Status.Active)
+            return AdministrationResponse<T>.Failure(ErrorCode.ContextUnbound);
+        if (expectedProjectId.HasValue && initial.MemoryProjectId != expectedProjectId.Value)
+            return AdministrationResponse<T>.Failure(ErrorCode.ProjectMismatch);
+        return await locks.RunAsync(initial.MemoryProjectId, access, async () =>
+        {
+            var current = await registry.FindRouteAsync(contextId, cancellationToken).ConfigureAwait(false);
+            if (current is null || current.BindingStatus != Status.Active)
+                return AdministrationResponse<T>.Failure(ErrorCode.ContextUnbound);
+            if (expectedProjectId.HasValue && current.MemoryProjectId != expectedProjectId.Value)
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectMismatch);
+            if (current.MemoryProjectId != initial.MemoryProjectId)
+                return AdministrationResponse<T>.Failure(ErrorCode.Conflict);
+            if (current.DeletionPending && !allowPendingDeletion)
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectBlocked);
+            if (current.ProjectRoutingStatus is not ProjectStatus.Active and not ProjectStatus.Archived)
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectArchived);
+            cancellationToken.ThrowIfCancellationRequested();
+            return await operation(current).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task<AdministrationResponse<ProjectChangeResult>> ChangeProjectAsync(string? context, string? expectedProjectId, Func<Guid, Task<RegistryChange<ProjectRouting>>> operation, CancellationToken cancellationToken)
+    {
+        return RunAdministrativeWriteAsync(context, expectedProjectId, async route =>
+        {
+            // Capture unchanged bindings before the commit, under the same exclusive guard.
+            var bindings = await ReadBindingsAsync(route.MemoryProjectId, cancellationToken).ConfigureAwait(false);
+            var change = await operation(route.MemoryProjectId).ConfigureAwait(false);
+            if (change.Error is { } error)
+                return Failure<ProjectChangeResult>(error);
+            var project = change.Value!;
+            return AdministrationResponse<ProjectChangeResult>.Success(new ProjectChangeResult(context!, project.MemoryProjectId, project.MemoryProjectName, project.Status, bindings, change.Changed));
+        }, cancellationToken);
+    }
+
+    private async Task<ProjectBindingDetails[]> ReadBindingsAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        var bindings = await registry.ListBindingsPageAsync(projectId, 0, int.MaxValue, cancellationToken).ConfigureAwait(false);
+        return bindings.Select(binding => new ProjectBindingDetails(binding.ContextId.ToString(), binding.Status == Status.Active)).OrderBy(binding => binding.ContextId, StringComparer.Ordinal).ToArray();
+    }
+
     private static bool ValidProjectName(string? name)
     {
         return !string.IsNullOrWhiteSpace(name) && name.Length <= 255 && !name.Any(char.IsControl);
-    }
-
-    private static bool ValidPage(int offset, int limit)
-    {
-        return offset >= 0 && limit is >= 1 and <= 200;
-    }
-
-    private static ProjectDetails Describe(ProjectRouting project)
-    {
-        return new ProjectDetails(project.MemoryProjectId, project.MemoryProjectName, project.Status);
     }
 
     private static AdministrationResponse<TData> Failure<TData>(RegistryError error) where TData : class => AdministrationResponse<TData>.Failure(error switch
@@ -226,6 +256,9 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
         RegistryError.ProjectArchived => ErrorCode.ProjectArchived,
         RegistryError.Conflict => ErrorCode.Conflict,
         RegistryError.AlreadyExists => ErrorCode.AlreadyExists,
+        RegistryError.ContextUnbound => ErrorCode.ContextUnbound,
+        RegistryError.ProjectMismatch => ErrorCode.ProjectMismatch,
+        RegistryError.LastBinding => ErrorCode.LastBinding,
         _ => throw new ArgumentOutOfRangeException(nameof(error), error, null)
     });
 

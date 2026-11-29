@@ -41,11 +41,11 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncReturnsContextUnboundWhenRouteDoesNotExist()
+    public async Task ResolveMemoryAsyncReturnsContextUnboundWhenRouteDoesNotExist()
     {
         var manager = CreateManager(null);
 
-        var result = await manager.ResolveAsync(TestContext);
+        var result = await manager.ResolveMemoryAsync(TestContext);
 
         Assert.IsFalse(result.Ok);
         Assert.AreEqual(ErrorCode.ContextUnbound, result.Error!.Code);
@@ -57,11 +57,11 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncRejectsInvalidContext()
+    public async Task ResolveMemoryAsyncRejectsInvalidContext()
     {
         var manager = CreateManager(null);
 
-        var result = await manager.ResolveAsync("git:");
+        var result = await manager.ResolveMemoryAsync("git:");
 
         Assert.IsFalse(result.Ok);
         Assert.AreEqual(ErrorCode.InvalidContext, result.Error!.Code);
@@ -72,11 +72,11 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncRejectsArchivedProject()
+    public async Task ResolveMemoryAsyncRejectsArchivedProject()
     {
         var manager = CreateManager(new ProjectRoute(Guid.NewGuid(), "project", ProjectStatus.Archived, Status.Active));
 
-        var result = await manager.ResolveAsync(TestContext);
+        var result = await manager.ResolveMemoryAsync(TestContext);
 
         Assert.IsFalse(result.Ok);
         Assert.AreEqual(ErrorCode.ProjectArchived, result.Error!.Code);
@@ -88,11 +88,11 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncRejectsInactiveBinding()
+    public async Task ResolveMemoryAsyncRejectsInactiveBinding()
     {
         var manager = CreateManager(new ProjectRoute(Guid.NewGuid(), "project", ProjectStatus.Active, Status.Inactive));
 
-        var result = await manager.ResolveAsync(TestContext);
+        var result = await manager.ResolveMemoryAsync(TestContext);
 
         Assert.IsFalse(result.Ok);
         Assert.AreEqual(ErrorCode.ContextUnbound, result.Error!.Code);
@@ -104,17 +104,16 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncReturnsActiveProject()
+    public async Task ResolveMemoryAsyncReturnsActiveProject()
     {
         var id = Guid.NewGuid();
         var manager = CreateManager(new ProjectRoute(id, "project", ProjectStatus.Active, Status.Active));
 
-        var result = await manager.ResolveAsync(TestContext);
+        var result = await manager.ResolveMemoryAsync(TestContext);
 
         Assert.IsTrue(result.Ok);
-        Assert.AreEqual(TestContext, result.Data!.ContextId);
-        Assert.AreEqual(id, result.Data.ProjectId);
-        Assert.AreEqual("project", result.Data.ProjectName);
+        Assert.AreEqual(id, result.Data!.MemoryProjectId);
+        Assert.AreEqual("project", result.Data.MemoryProjectName);
     }
 
     /// <summary>
@@ -122,7 +121,7 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncPropagatesCancellation()
+    public async Task ResolveMemoryAsyncPropagatesCancellation()
     {
         var registry = new StubProjectRegistry(static (_, cancellationToken) =>
         {
@@ -133,7 +132,7 @@ public sealed class ProjectManagerResolutionTests
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() => manager.ResolveAsync(TestContext, cancellation.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => manager.ResolveMemoryAsync(TestContext, cancellation.Token));
     }
 
     /// <summary>
@@ -141,11 +140,11 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncRejectsUnknownProjectStatus()
+    public async Task ResolveMemoryAsyncRejectsUnknownProjectStatus()
     {
         var manager = CreateManager(new ProjectRoute(Guid.NewGuid(), "project", (ProjectStatus)int.MaxValue, Status.Active));
 
-        var result = await manager.ResolveAsync(TestContext);
+        var result = await manager.ResolveMemoryAsync(TestContext);
 
         Assert.AreEqual(ErrorCode.ProjectArchived, result.Error!.Code);
     }
@@ -155,11 +154,11 @@ public sealed class ProjectManagerResolutionTests
     /// </summary>
     /// <returns>A task that completes after checking the context-resolution behavior.</returns>
     [TestMethod]
-    public async Task ResolveAsyncRejectsUnknownBindingStatus()
+    public async Task ResolveMemoryAsyncRejectsUnknownBindingStatus()
     {
         var manager = CreateManager(new ProjectRoute(Guid.NewGuid(), "project", ProjectStatus.Active, (Status)int.MaxValue));
 
-        var result = await manager.ResolveAsync(TestContext);
+        var result = await manager.ResolveMemoryAsync(TestContext);
 
         Assert.AreEqual(ErrorCode.ContextUnbound, result.Error!.Code);
     }
@@ -175,11 +174,16 @@ public sealed class ProjectManagerResolutionTests
     [DataRow(RegistryError.ProjectBlocked, "PROJECT_BLOCKED")]
     [DataRow(RegistryError.ProjectArchived, "PROJECT_ARCHIVED")]
     [DataRow(RegistryError.Conflict, "CONFLICT")]
+    [DataRow(RegistryError.AlreadyExists, "ALREADY_EXISTS")]
+    [DataRow(RegistryError.ContextUnbound, "CONTEXT_UNBOUND")]
+    [DataRow(RegistryError.ProjectMismatch, "PROJECT_MISMATCH")]
+    [DataRow(RegistryError.LastBinding, "LAST_BINDING")]
     public async Task BindAsyncMapsKnownRegistryErrors(RegistryError error, string expectedCode)
     {
-        var manager = CreateManager(null, error);
+        var id = Guid.NewGuid();
+        var manager = CreateManager(new ProjectRoute(id, "project", ProjectStatus.Active, Status.Active), error);
 
-        var result = await manager.BindAsync(TestContext, Guid.NewGuid().ToString("D"));
+        var result = await manager.BindAsync(TestContext, id.ToString("D"), "chat:New");
 
         Assert.IsFalse(result.Ok);
         Assert.AreEqual(expectedCode, JsonSerializer.SerializeToElement(result.Error!, AdministrationTools.SerializerOptions).GetProperty("code").GetString());
@@ -192,18 +196,37 @@ public sealed class ProjectManagerResolutionTests
     [TestMethod]
     public async Task BindAsyncRejectsUnknownRegistryError()
     {
-        var manager = CreateManager(null, (RegistryError)int.MaxValue);
+        var id = Guid.NewGuid();
+        var manager = CreateManager(new ProjectRoute(id, "project", ProjectStatus.Active, Status.Active), (RegistryError)int.MaxValue);
 
         await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(
-            () => manager.BindAsync(TestContext, Guid.NewGuid().ToString("D")));
+            () => manager.BindAsync(TestContext, id.ToString("D"), "chat:New"));
+    }
+
+    /// <summary>
+    /// Verifies that a route reassigned during administrative admission cannot mutate the replacement project.
+    /// </summary>
+    /// <returns>A task completing after verifying the guarded recheck.</returns>
+    [TestMethod]
+    public async Task AdministrativeMutationRechecksExpectedProjectUnderGuard()
+    {
+        var id = Guid.NewGuid();
+        var replacement = Guid.NewGuid();
+        var calls = 0;
+        var manager = new ProjectManager(new StubProjectRegistry((_, _) => Task.FromResult<ProjectRoute?>(new ProjectRoute(++calls == 1 ? id : replacement, "project", ProjectStatus.Active, Status.Active))), new ProjectLocks());
+        var result = await manager.SetProjectStatusAsync(TestContext, id.ToString("D"), ProjectStatus.Archived);
+        Assert.AreEqual(ErrorCode.ProjectMismatch, result.Error!.Code);
+        Assert.AreEqual(2, calls);
     }
 
     #endregion
 
     #region Private Methods
 
-    private static ProjectManager CreateManager(ProjectRoute? route, RegistryError? bindError = null) =>
-        new(new StubProjectRegistry((_, _) => Task.FromResult<ProjectRoute?>(route), bindError), new ProjectLocks());
+    private static ProjectManager CreateManager(ProjectRoute? route, RegistryError? bindError = null)
+    {
+        return new ProjectManager(new StubProjectRegistry((_, _) => Task.FromResult(route), bindError), new ProjectLocks());
+    }
 
     #endregion
 
@@ -236,19 +259,20 @@ public sealed class ProjectManagerResolutionTests
         public Task<ProjectRouting?> FindByMemoryProjectIdAsync(Guid memoryProjectId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         /// <inheritdoc />
-        public Task<ProjectRouting> CreateAsync(Guid memoryProjectId, string memoryProjectName, ProjectStatus status, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<RegistryChange<ProjectRouting>> CreateAsync(Guid memoryProjectId, string memoryProjectName, ProjectStatus status, ContextId contextId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         /// <inheritdoc />
         public Task<ContextBinding?> FindBindingAsync(ContextId contextId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         /// <inheritdoc />
-        public Task<bool> TryRemoveBindingAsync(ContextId contextId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<RegistryChange<ContextBinding>> UnbindAsync(ContextId contextId, Guid projectId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         /// <inheritdoc />
         public Task<IReadOnlyList<ProjectRouting>> ListProjectsPageAsync(int offset, int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         /// <inheritdoc />
-        public Task<IReadOnlyList<ContextBinding>> ListBindingsPageAsync(Guid? projectId, int offset, int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<ContextBinding>> ListBindingsPageAsync(Guid? projectId, int offset, int limit, CancellationToken cancellationToken = default) =>
+            bindError.HasValue ? Task.FromResult<IReadOnlyList<ContextBinding>>(Array.Empty<ContextBinding>()) : throw new NotSupportedException();
 
         /// <inheritdoc />
         public Task<RegistryChange<ContextBinding>> BindAsync(ContextId contextId, Guid projectId, CancellationToken cancellationToken = default) =>

@@ -37,14 +37,15 @@ public interface IProjectRegistry
     Task<ProjectRouting?> FindByMemoryProjectIdAsync(Guid memoryProjectId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Creates a registered project routing.
+    /// Creates a registered project routing and its initial active binding atomically.
     /// </summary>
     /// <param name="memoryProjectId">The immutable server-owned project identifier.</param>
     /// <param name="memoryProjectName">The human-readable project name.</param>
     /// <param name="status">The initial routing status.</param>
+    /// <param name="contextId">The exact initial context to bind.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The created project routing.</returns>
-    Task<ProjectRouting> CreateAsync(Guid memoryProjectId, string memoryProjectName, ProjectStatus status, CancellationToken cancellationToken = default);
+    /// <returns>The created project routing or a duplicate-name or binding conflict.</returns>
+    Task<RegistryChange<ProjectRouting>> CreateAsync(Guid memoryProjectId, string memoryProjectName, ProjectStatus status, ContextId contextId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Finds the registered binding for an exact technical context identifier.
@@ -55,12 +56,13 @@ public interface IProjectRegistry
     Task<ContextBinding?> FindBindingAsync(ContextId contextId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Attempts to remove the exact registered context binding.
+    /// Removes an exact active binding atomically without removing the last active binding.
     /// </summary>
     /// <param name="contextId">The exact technical context identifier.</param>
+    /// <param name="projectId">The expected immutable binding owner.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns><see langword="true"/> when exactly one binding was removed; otherwise <see langword="false"/>.</returns>
-    Task<bool> TryRemoveBindingAsync(ContextId contextId, CancellationToken cancellationToken = default);
+    /// <returns>The removed binding or a structured registry error.</returns>
+    Task<RegistryChange<ContextBinding>> UnbindAsync(ContextId contextId, Guid projectId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Lists a stable bounded page of projects.
@@ -85,9 +87,9 @@ public interface IProjectRegistry
     /// Atomically checks project availability and creates or confirms an exact active binding.
     /// </summary>
     /// <param name="contextId">The validated, case-sensitive context key to bind or confirm.</param>
-    /// <param name="projectId">The immutable identifier of the active target project.</param>
+    /// <param name="projectId">The immutable identifier of the active or archived target project.</param>
     /// <param name="cancellationToken">The token used to cancel the transactional operation.</param>
-    /// <returns>A task containing the binding snapshot and change flag, or a missing-project, archived-project or binding-conflict error.</returns>
+    /// <returns>A task containing the binding snapshot and change flag, or a missing-project, deletion-blocked or binding-conflict error.</returns>
     Task<RegistryChange<ContextBinding>> BindAsync(ContextId contextId, Guid projectId, CancellationToken cancellationToken = default);
 
     /// <summary>

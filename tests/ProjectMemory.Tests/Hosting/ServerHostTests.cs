@@ -164,8 +164,8 @@ public sealed class ServerHostTests : ServerHostTestBase
             Assert.AreEqual("1.0", tool.GetProperty("outputSchema").GetProperty("properties").GetProperty("contract_version").GetProperty("const").GetString());
         }
 
-        await CallToolAsync(client, "list_projects", new { });
-        await CallToolAsync(client, "list_projects", new { limit = 0 }, error: "INVALID_ARGUMENT");
+        await CallToolAsync(client, "resolve_context", new { context_id = "chat:Missing" }, error: "CONTEXT_UNBOUND");
+        await CallToolAsync(client, "resolve_context", new { context_id = "chat:" }, error: "INVALID_CONTEXT");
     }
 
     /// <summary>
@@ -490,7 +490,7 @@ public sealed class ServerHostTests : ServerHostTestBase
 
     private static void AssertToolDiscovery(JsonElement tools)
     {
-        CollectionAssert.AreEquivalent(new[] { "list_projects", "create_project", "rename_project", "archive_project", "reactivate_project", "resolve_context", "list_context_bindings", "bind_context", "unbind_context", "create_memory", "read_memory", "update_memory", "patch_memory", "move_memory", "delete_memory", "delete_project", "list_memories", "search_memories" }, tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "create_project", "rename_project", "archive_project", "reactivate_project", "resolve_context", "bind_context", "unbind_context", "create_memory", "read_memory", "update_memory", "patch_memory", "move_memory", "delete_memory", "delete_project", "list_memories", "search_memories" }, tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray());
 
         foreach (var tool in tools.EnumerateArray())
         {
@@ -502,18 +502,14 @@ public sealed class ServerHostTests : ServerHostTestBase
             CollectionAssert.AreEquivalent(new[] { "contract_version", "ok", "data", "error" }, output.GetProperty("required").EnumerateArray().Select(value => value.GetString()).ToArray());
             var expectedDataFields = tool.GetProperty("name").GetString() switch
             {
-                "list_projects" => new[] { "projects", "offset", "limit", "has_more" },
-                "create_project" => new[] { "project" },
-                "rename_project" or "archive_project" or "reactivate_project" => new[] { "project", "changed" },
-                "resolve_context" => new[] { "context_id", "project_id", "project_name" },
-                "list_context_bindings" => new[] { "bindings", "offset", "limit", "has_more" },
-                "bind_context" => new[] { "context_id", "project_id", "changed" },
+                "create_project" or "resolve_context" => new[] { "context_id", "project_id", "project_name", "status", "bindings" },
+                "rename_project" or "archive_project" or "reactivate_project" or "bind_context" or "unbind_context" => new[] { "context_id", "project_id", "project_name", "status", "bindings", "changed" },
                 "create_memory" or "update_memory" or "patch_memory" or "move_memory" or "delete_memory" => new[] { "project_id", "path", "content_hash" },
                 "read_memory" => new[] { "project_id", "path", "content_hash", "content", "total_bytes", "byte_offset", "returned_bytes", "is_complete", "next_byte_offset" },
                 "list_memories" => new[] { "project_id", "paths", "offset", "limit", "has_more" },
                 "search_memories" => new[] { "project_id", "view", "matches", "files", "counts", "context", "offset", "limit", "has_more", "limited_by_request" },
-                "delete_project" => new[] { "project_id" },
-                _ => new[] { "context_id", "changed" }
+                "delete_project" => new[] { "project_id", "project_name", "deleted" },
+                _ => throw new InvalidOperationException("Unexpected tool.")
             };
 
             var data = output.GetProperty("properties").GetProperty("data");
@@ -573,19 +569,21 @@ public sealed class ServerHostTests : ServerHostTestBase
                     Assert.AreEqual(1024, properties.GetProperty("new_path").GetProperty("maxLength").GetInt32());
                     CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
                     break;
-                case "list_projects":
-                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("projects").GetProperty("items").GetProperty("properties").GetProperty("status"));
-                    break;
                 case "rename_project":
+                case "create_project":
                     Assert.IsTrue(description.Contains("explicit user approval", StringComparison.Ordinal));
                     Assert.AreEqual(255, properties.GetProperty("project_name").GetProperty("maxLength").GetInt32());
-                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("project").GetProperty("properties").GetProperty("status"));
-                    CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
-                    break;
-                case "create_project":
+                    goto case "resolve_context";
                 case "archive_project":
                 case "reactivate_project":
-                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("project").GetProperty("properties").GetProperty("status"));
+                case "bind_context":
+                case "unbind_context":
+                case "resolve_context":
+                    AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("status"));
+                    CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+                    var binding = data.GetProperty("properties").GetProperty("bindings").GetProperty("items");
+                    CollectionAssert.AreEquivalent(new[] { "context_id", "active" }, binding.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
+                    CollectionAssert.AreEquivalent(new[] { "context_id", "active" }, binding.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
                     break;
                 case "search_memories":
                     AssertStringEnumSchema<SearchView>(data.GetProperty("properties").GetProperty("view"));
@@ -607,9 +605,12 @@ public sealed class ServerHostTests : ServerHostTestBase
                 "update_memory" => new[] { "context_id", "expected_project_id", "expected_content_hash", "path", "content" },
                 "patch_memory" => new[] { "context_id", "expected_project_id", "expected_content_hash", "path", "patch" },
                 "move_memory" => new[] { "context_id", "expected_project_id", "expected_content_hash", "path", "new_path" },
-                "rename_project" => new[] { "project_id", "project_name" },
+                "resolve_context" => new[] { "context_id" },
+                "create_project" => new[] { "context_id", "project_name" },
+                "rename_project" => new[] { "context_id", "expected_project_id", "project_name" },
+                "archive_project" or "reactivate_project" or "unbind_context" or "delete_project" => new[] { "context_id", "expected_project_id" },
+                "bind_context" => new[] { "context_id", "expected_project_id", "new_context_id" },
                 "delete_memory" => new[] { "context_id", "expected_project_id", "expected_content_hash", "path" },
-                "delete_project" => new[] { "project_id" },
                 _ => null
             };
             if (required is not null)
@@ -623,14 +624,14 @@ public sealed class ServerHostTests : ServerHostTestBase
                 Assert.AreEqual("uuid", data.GetProperty("properties").GetProperty("project_id").GetProperty("format").GetString());
             }
 
-            if (tool.GetProperty("name").GetString() is "create_memory" or "update_memory" or "patch_memory" or "move_memory" or "delete_memory")
+            if (tool.GetProperty("name").GetString() is "create_memory" or "update_memory" or "patch_memory" or "move_memory" or "delete_memory" or "rename_project" or "archive_project" or "reactivate_project" or "bind_context" or "unbind_context" or "delete_project")
             {
                 Assert.AreEqual("uuid", properties.GetProperty("expected_project_id").GetProperty("format").GetString());
                 Assert.IsTrue(description.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));
                 CollectionAssert.AreEquivalent(required!, properties.EnumerateObject().Select(property => property.Name).ToArray());
             }
 
-            if (tool.GetProperty("name").GetString() is "rename_project" or "move_memory")
+            if (tool.GetProperty("name").GetString() is "rename_project" or "archive_project" or "reactivate_project" or "bind_context" or "unbind_context" or "delete_project" or "move_memory")
             {
                 var annotations = tool.GetProperty("annotations");
                 Assert.IsFalse(annotations.GetProperty("readOnlyHint").GetBoolean());
