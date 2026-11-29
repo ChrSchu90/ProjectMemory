@@ -264,7 +264,7 @@ public sealed class MemoryFileStoreTests
     }
 
     /// <summary>
-    /// Verifies that fresh opens racing file replacement only return complete versions, including on Windows.
+    /// Verifies that fresh opens racing replacement return only complete versions and each completed replacement is immediately readable.
     /// </summary>
     /// <returns>The independent reader and writer verification.</returns>
     [TestMethod]
@@ -299,7 +299,9 @@ public sealed class MemoryFileStoreTests
         {
             for (var i = 0; i < rounds; i++)
             {
-                hash = _store.Write(_project, PathInProject, i % 2 == 0 ? second : first, hash, default).ContentHash;
+                var expected = i % 2 == 0 ? second : first;
+                hash = _store.Write(_project, PathInProject, expected, hash, default).ContentHash;
+                Assert.AreEqual(expected, File.ReadAllText(file));
             }
         });
         await Task.WhenAll(reader, writer);
@@ -836,10 +838,11 @@ public sealed class MemoryFileStoreTests
                 return text.ReadToEnd();
             }
             catch (IOException exception) when (OperatingSystem.IsWindows()
-                && exception.HResult == unchecked((int)0x80070020)
+                && (exception.HResult == unchecked((int)0x80070020) || exception.HResult == unchecked((int)0x80070002))
                 && stopwatch.Elapsed < TimeSpan.FromSeconds(2))
             {
-                // Windows replacement can briefly hold the new file exclusively. Retry only that sharing violation.
+                // Windows replacement can briefly deny sharing or leave the destination name unavailable.
+                // Retry only sharing violations and file-not-found errors during the unguarded read.
                 Thread.Sleep(2);
             }
         }
