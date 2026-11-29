@@ -1,20 +1,22 @@
 namespace ProjectMemory.Tests.Database.Routing;
 
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
-using System.Threading;
-using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ProjectMemory.Database;
 using ProjectMemory.Database.Entities;
 using ProjectMemory.Database.Routing;
-using ProjectMemory.Database;
 using ProjectMemory.Project;
 using ProjectMemory.Routing;
 using ProjectMemory.Tests.Database;
 using ProjectMemory.Tools;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 /// <summary>
 /// Tests for <see cref="EfProjectRegistry"/>
@@ -338,6 +340,70 @@ public sealed class EfProjectRegistryTests
         var persisted = await registry.FindByMemoryProjectIdAsync(memoryProjectId, CancellationToken.None);
         Assert.IsNotNull(persisted);
         Assert.AreEqual(created, persisted);
+    }
+
+    /// <summary>
+    /// Verifies that duplicate names are rejected without EF Core error logs or registry changes, while distinct case variants remain valid.
+    /// </summary>
+    /// <param name="status">The lifecycle status of the project whose name is reserved.</param>
+    /// <returns>A task completing after checking the creation and rename results, persisted state and error logs.</returns>
+    [TestMethod]
+    [DataRow(ProjectStatus.Active)]
+    [DataRow(ProjectStatus.Archived)]
+    public async Task DuplicateProjectNamesAreRejectedWithoutErrorLogs(ProjectStatus status)
+    {
+        await CreateDatabaseAsync(_databasePath);
+        var errors = new List<string>();
+        var optionsBuilder = new DbContextOptionsBuilder<ProjectMemoryDbContext>(ContextOptions.Create(_databasePath, pooling: false));
+        optionsBuilder.LogTo(errors.Add, LogLevel.Error);
+        var options = optionsBuilder.Options;
+        var registry = new EfProjectRegistry(new TestDbContextFactory(options));
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+        var unusedId = Guid.NewGuid();
+        var firstKey = DatabaseFixture.ParseContext("chat:First");
+        var secondKey = DatabaseFixture.ParseContext("chat:Second");
+        var unusedKey = DatabaseFixture.ParseContext("chat:Unused");
+        var first = await registry.CreateAsync(firstId, "Reserved", status, firstKey);
+        var second = await registry.CreateAsync(secondId, "reserved", ProjectStatus.Active, secondKey);
+        Assert.IsTrue(first.Changed);
+        Assert.IsTrue(second.Changed);
+
+        var duplicate = await registry.CreateAsync(unusedId, "Reserved", ProjectStatus.Active, unusedKey);
+        Assert.AreEqual(RegistryError.AlreadyExists, duplicate.Error);
+        Assert.IsFalse(duplicate.Changed);
+        Assert.IsNull(duplicate.Value);
+        Assert.AreEqual(RegistryError.Conflict, (await registry.CreateAsync(unusedId, "Reserved", ProjectStatus.Active, firstKey)).Error);
+
+        var timestamp = DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        await using (var context = new ProjectMemoryDbContext(options))
+        {
+            await context.RoutingProjects.Where(project => project.MemoryProjectId == secondId)
+                .ExecuteUpdateAsync(update => update.SetProperty(project => project.UpdatedAt, timestamp));
+        }
+
+        var rejected = await registry.SetProjectNameAsync(secondId, "Reserved");
+        Assert.AreEqual(RegistryError.AlreadyExists, rejected.Error);
+        Assert.IsFalse(rejected.Changed);
+        Assert.IsNull(rejected.Value);
+        Assert.AreEqual(first.Value, await registry.FindByMemoryProjectIdAsync(firstId));
+        Assert.AreEqual(second.Value, await registry.FindByMemoryProjectIdAsync(secondId));
+        Assert.IsNull(await registry.FindByMemoryProjectIdAsync(unusedId));
+        Assert.IsNull(await registry.FindBindingAsync(unusedKey));
+        Assert.AreEqual(firstId, (await registry.FindBindingAsync(firstKey))!.MemoryProjectId);
+        Assert.AreEqual(secondId, (await registry.FindBindingAsync(secondKey))!.MemoryProjectId);
+        await using (var context = new ProjectMemoryDbContext(options))
+        {
+            Assert.AreEqual(timestamp, (await context.RoutingProjects.SingleAsync(project => project.MemoryProjectId == secondId)).UpdatedAt);
+        }
+
+        var renamed = await registry.SetProjectNameAsync(secondId, "RESERVED");
+        Assert.IsTrue(renamed.Changed);
+        Assert.IsNull(renamed.Error);
+        Assert.AreEqual(new ProjectRouting(secondId, "RESERVED", ProjectStatus.Active), renamed.Value);
+        Assert.HasCount(2, await registry.ListProjectsPageAsync(0, 10));
+        Assert.HasCount(2, await registry.ListBindingsPageAsync(null, 0, 10));
+        Assert.IsEmpty(errors, string.Join(Environment.NewLine, errors));
     }
 
     /// <summary>

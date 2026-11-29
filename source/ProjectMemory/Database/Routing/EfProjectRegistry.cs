@@ -95,6 +95,8 @@ internal sealed class EfProjectRegistry : IProjectRegistry
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         if (await dbContext.ContextBindings.AnyAsync(binding => binding.BindingType == contextId.BindingType && binding.BindingName == contextId.BindingName, cancellationToken).ConfigureAwait(false))
             return new(null, Error: RegistryError.Conflict);
+        if (await dbContext.RoutingProjects.AnyAsync(project => project.MemoryProjectName == memoryProjectName, cancellationToken).ConfigureAwait(false))
+            return new(null, Error: RegistryError.AlreadyExists);
 
         var entity = new ProjectRoutingEntity
         {
@@ -258,6 +260,9 @@ internal sealed class EfProjectRegistry : IProjectRegistry
         var changed = !string.Equals(project.MemoryProjectName, name, StringComparison.Ordinal);
         if (changed)
         {
+            if (await context.RoutingProjects.AnyAsync(item => item.Id != project.Id && item.MemoryProjectName == name, cancellationToken).ConfigureAwait(false))
+                return new(null, Error: RegistryError.AlreadyExists);
+
             project.MemoryProjectName = name;
             project.UpdatedAt = DateTimeOffset.UtcNow;
             try
