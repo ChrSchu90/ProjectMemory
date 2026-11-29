@@ -394,6 +394,31 @@ public sealed class WebAdministrationTests
     }
 
     /// <summary>
+    /// Verifies that a selected project can be refreshed by UUID after MCP lifecycle changes even when absent from the current inventory page.
+    /// </summary>
+    /// <returns>A task completing after rename, archive, reactivation and deletion are observed.</returns>
+    [TestMethod]
+    public async Task SelectedProjectRefreshObservesExternalLifecycleChanges()
+    {
+        await using var fixture = await DatabaseFixture.CreateAsync();
+        var project = await fixture.CreateProjectAsync("example", Context);
+        var (web, _, _, _, _) = CreateService(fixture);
+        var projects = fixture.Services.GetRequiredService<ProjectManager>();
+        var id = project.MemoryProjectId;
+        var token = CancellationToken.None;
+        Assert.IsEmpty((await web.ListProjectsAsync(WebAdminService.ProjectPageSize, token)).Data!);
+        Assert.AreEqual(id, (await web.GetProjectAsync(id, token)).Data!.MemoryProjectId);
+        Assert.IsTrue((await projects.RenameProjectAsync(Context, id.ToString(), "renamed", token)).Ok);
+        Assert.AreEqual("renamed", (await web.GetProjectAsync(id, token)).Data!.MemoryProjectName);
+        Assert.IsTrue((await projects.SetProjectStatusAsync(Context, id.ToString(), ProjectStatus.Archived, token)).Ok);
+        Assert.AreEqual(ProjectStatus.Archived, (await web.GetProjectAsync(id, token)).Data!.Status);
+        Assert.IsTrue((await projects.SetProjectStatusAsync(Context, id.ToString(), ProjectStatus.Active, token)).Ok);
+        Assert.AreEqual(ProjectStatus.Active, (await web.GetProjectAsync(id, token)).Data!.Status);
+        Assert.IsTrue((await fixture.Services.GetRequiredService<ProjectDeletion>().DeleteAsync(Context, id.ToString(), token)).Ok);
+        Assert.AreEqual(ErrorCode.ProjectNotFound, (await web.GetProjectAsync(id, token)).Error!.Code);
+    }
+
+    /// <summary>
     /// Verifies that web rename, archive and reactivation share MCP lifecycle rules without changing project identity, bindings or raw note bytes.
     /// </summary>
     /// <returns>A task completing after both access paths observe each lifecycle transition.</returns>
@@ -548,6 +573,7 @@ public sealed class WebAdministrationTests
         var blocked = (await web.ListProjectsAsync(0, CancellationToken.None)).Data!.Single();
         Assert.IsTrue(blocked.DeletionPending);
         Assert.AreEqual(ProjectStatus.Archived, blocked.Status);
+        Assert.AreEqual(blocked, (await web.GetProjectAsync(id, CancellationToken.None)).Data);
         Assert.AreEqual(ErrorCode.ProjectBlocked, (await web.RenameProjectAsync(id, "other", CancellationToken.None)).Error!.Code);
         Assert.AreEqual(ErrorCode.ProjectBlocked, (await web.SetProjectStatusAsync(id, ProjectStatus.Active, CancellationToken.None)).Error!.Code);
         Assert.AreEqual(ErrorCode.ProjectBlocked, (await web.DeleteProjectAsync(id, "example", CancellationToken.None)).Error!.Code);
@@ -619,6 +645,7 @@ public sealed class WebAdministrationTests
         var hash = created.Data!.ContentHash;
         sessions.Revoke(principal);
         await Assert.ThrowsAsync<SecurityException>(() => web.ListProjectsAsync(0, CancellationToken.None));
+        await Assert.ThrowsAsync<SecurityException>(() => web.GetProjectAsync(project.MemoryProjectId, CancellationToken.None));
         await Assert.ThrowsAsync<SecurityException>(() => web.SearchNotesAsync(project.MemoryProjectId, "text", 0, CancellationToken.None));
         await Assert.ThrowsAsync<SecurityException>(() => web.ChangeBindingAsync(project.MemoryProjectId, "chat:new", false, CancellationToken.None));
         await Assert.ThrowsAsync<SecurityException>(() => web.CreateProjectAsync("new", "chat:new", CancellationToken.None));

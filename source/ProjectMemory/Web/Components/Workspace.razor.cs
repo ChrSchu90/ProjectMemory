@@ -46,6 +46,8 @@ public partial class Workspace
     private ProjectAdministrationState? _selected;
     private string? _loadedPath;
     private string? _loadedHash;
+    private string? _loadId;
+    private bool _editorStateUncertain;
     private string? _newBinding;
     private string? _error;
     private string? _message;
@@ -202,6 +204,57 @@ public partial class Workspace
             return;
         _projects = result.Data!;
         _offset = offset;
+        await RefreshSelectedProjectAsync();
+    }
+
+    private async Task RefreshSelectedProjectAsync()
+    {
+        var previous = _selected;
+        if (previous is null)
+            return;
+
+        var result = await Admin.GetProjectAsync(previous.MemoryProjectId, _lifetime.Token);
+        if (!result.Ok && result.Error!.Code != ErrorCode.ProjectNotFound)
+        {
+            Accept(result);
+            return;
+        }
+
+        // Never select a different project or discard the browser's draft during an inventory refresh.
+        _selected = result.Data;
+        var active = _selected is { Status: ProjectStatus.Active, DeletionPending: false };
+        if (!active)
+        {
+            _notePaths = [];
+            _tree = [];
+            _searchPage = null;
+            _showSearch = false;
+            _pendingSearchLine = null;
+            _pendingFind = false;
+        }
+
+        if (_selected is null || _selected.DeletionPending)
+        {
+            _bindings = [];
+            _managementVisible = false;
+            _error = _selected is null
+                ? "The selected project no longer exists. Any retained draft can be copied before opening another project."
+                : "Project deletion is pending. Any retained draft can be copied before opening another project.";
+        }
+        else if (!active && previous.Status == ProjectStatus.Active)
+        {
+            _message = "The selected project is archived. Any retained draft is available read-only.";
+        }
+
+        await _module!.InvokeVoidAsync("setProjectEditable", _lifetime.Token, _editor, active && _loadId is not null);
+        if (_selected is { DeletionPending: false })
+        {
+            await LoadBindingsAsync();
+            if (active)
+            {
+                await LoadNotesAsync();
+            }
+        }
     }
 
     private Task OpenProjectAsync(ProjectAdministrationState project) => RunBusyAsync(async () =>
@@ -220,7 +273,10 @@ public partial class Workspace
 
     private async Task SelectProjectAsync(ProjectAdministrationState? project)
     {
+        _loadId = null;
+        _editorStateUncertain = true;
         await _module!.InvokeVoidAsync("clear", _lifetime.Token, _editor);
+        _editorStateUncertain = false;
         ResetPreview();
         _loadedPath = null;
         _loadedHash = null;
@@ -413,9 +469,23 @@ public partial class Workspace
         return CanManageNotes() && _loadedPath is not null && _loadedHash is not null;
     }
 
+    private bool CanMutateLoadedNote()
+    {
+        return CanManageLoadedNote() && _loadId is not null;
+    }
+
+    private string EditorTitle()
+    {
+        if (_editorStateUncertain)
+            return "Editor state uncertain - copy draft and reload a note";
+        if (_selected is null && _loadedPath is not null)
+            return $"{_loadedPath} (retained draft)";
+        return _loadedPath ?? "No note selected";
+    }
+
     private void ShowNoteDialog(NoteAction action)
     {
-        if (!CanManageNotes() || _projectDialogVisible || _noteDialogVisible || _managementVisible || (action != NoteAction.Create && !CanManageLoadedNote()))
+        if (!CanManageNotes() || _projectDialogVisible || _noteDialogVisible || _managementVisible || (action != NoteAction.Create && !CanMutateLoadedNote()))
             return;
 
         _error = null;
@@ -472,7 +542,7 @@ public partial class Workspace
     {
         if (!CanManageNotes() || !_noteDialogVisible || _noteTarget is null || _selected?.MemoryProjectId != _noteTarget.MemoryProjectId)
             return false;
-        if (_noteAction != NoteAction.Create && (!CanManageLoadedNote() || _loadedPath != _noteSourcePath || _loadedHash != _noteSourceHash))
+        if (_noteAction != NoteAction.Create && (!CanMutateLoadedNote() || _loadedPath != _noteSourcePath || _loadedHash != _noteSourceHash))
             return false;
         if (_noteAction == NoteAction.Delete)
             return true;
@@ -541,7 +611,10 @@ public partial class Workspace
         // The mutation has committed. Never leave an editor pointing at the old source path, even if refresh fails.
         _loadedPath = null;
         _loadedHash = null;
+        _loadId = null;
+        _editorStateUncertain = true;
         await _module!.InvokeVoidAsync("clear", token, _editor);
+        _editorStateUncertain = false;
         ResetPreview();
         await LoadNotesAsync();
         if (action != NoteAction.Delete)
@@ -732,7 +805,7 @@ public partial class Workspace
         {
             // Component disposal cancelled navigation.
         }
-        catch (JSException)
+        catch (Exception exception) when (exception is JSDisconnectedException or JSException)
         {
             _error = "The editor could not navigate to the requested position. Your draft is unchanged.";
             StateHasChanged();
@@ -808,19 +881,25 @@ public partial class Workspace
         return OpenNoteAsync(_loadedPath!);
     }
 
-    private Task OpenNoteAsync(string path) => RunBusyAsync(async () =>
+    private Task OpenNoteAsync(string path)
     {
-        if (!await ConfirmDiscardAsync())
-            return;
-        try
+        if (!CanManageNotes())
+            return Task.CompletedTask;
+
+        return RunBusyAsync(async () =>
         {
-            await LoadNoteAsync(path);
-        }
-        finally
-        {
-            await EndNavigationAsync();
-        }
-    });
+            if (!await ConfirmDiscardAsync())
+                return;
+            try
+            {
+                await LoadNoteAsync(path);
+            }
+            finally
+            {
+                await EndNavigationAsync();
+            }
+        });
+    }
 
     private async Task<bool> LoadNoteAsync(string path)
     {
@@ -833,10 +912,16 @@ public partial class Workspace
         // A complete stream avoids a large render diff and keeps the text out of component binding events.
         using var bytes = new MemoryStream(WebNoteContent.CreateTransfer(WebNoteContent.ForEditor(note.Content)), writable: false);
         using var reference = new DotNetStreamReference(bytes, leaveOpen: true);
-        await _module!.InvokeVoidAsync("load", _lifetime.Token, _editor, reference, bytes.Length);
+        // Invalidate the previous identity before a transfer whose acknowledgement may be lost.
+        _loadId = null;
+        _editorStateUncertain = true;
+        var loadId = Guid.NewGuid().ToString("N");
+        await _module!.InvokeVoidAsync("load", _lifetime.Token, _editor, reference, bytes.Length, loadId);
         _loadExternalImages = false;
         _loadedPath = note.Path;
         _loadedHash = note.ContentHash;
+        _loadId = loadId;
+        _editorStateUncertain = false;
         _pendingSearchLine = null;
         _pendingFind = false;
         return true;
@@ -868,39 +953,51 @@ public partial class Workspace
         _loadExternalImages = false;
     }
 
-    private Task SaveAsync() => RunBusyAsync(async () =>
+    private Task SaveAsync()
     {
-        var success = false;
-        await Admin.RequireSessionAsync(_lifetime.Token);
-        try
+        if (!CanMutateLoadedNote())
+            return Task.CompletedTask;
+
+        var loadId = _loadId!;
+        var saveId = Guid.NewGuid().ToString("N");
+        var projectId = _selected!.MemoryProjectId;
+        var path = _loadedPath!;
+        var hash = _loadedHash!;
+        return RunBusyAsync(async () =>
         {
-            await using var reference = await _module!.InvokeAsync<IJSStreamReference>("capture", _lifetime.Token, _editor);
-            await using var stream = await reference.OpenReadStreamAsync(MemoryFileStore.MaximumBytes + 1L, _lifetime.Token);
-            var edited = await WebNoteContent.ReadTransferAsync(stream, reference.Length, _lifetime.Token);
-            // The transfer is finished before admission; SaveAsync revalidates the session and CAS.
-            var result = await Admin.SaveAsync(_selected!.MemoryProjectId, _loadedPath!, _loadedHash!, edited, _lifetime.Token);
-            if (!Accept(result))
+            var success = false;
+            await Admin.RequireSessionAsync(_lifetime.Token);
+            try
             {
-                if (result.Error?.Code == ErrorCode.Conflict)
+                // The browser validates its loaded model identity before returning any bytes.
+                await using var reference = await _module!.InvokeAsync<IJSStreamReference>("capture", _lifetime.Token, _editor, loadId, saveId);
+                await using var stream = await reference.OpenReadStreamAsync(MemoryFileStore.MaximumBytes + 1L, _lifetime.Token);
+                var edited = await WebNoteContent.ReadTransferAsync(stream, reference.Length, _lifetime.Token);
+                // The transfer is finished before admission; SaveAsync revalidates the session and CAS.
+                var result = await Admin.SaveAsync(projectId, path, hash, edited, _lifetime.Token);
+                if (!Accept(result))
                 {
-                    _error = "Conflict: the note changed since it was loaded. Your draft is retained. Copy it before reloading and reconcile against the current note.";
+                    if (result.Error?.Code == ErrorCode.Conflict)
+                    {
+                        _error = "Conflict: the note changed since it was loaded. Your draft is retained. Copy it before reloading and reconcile against the current note.";
+                    }
+
+                    return;
                 }
 
-                return;
+                _loadedHash = result.Data!.ContentHash;
+                success = true;
+                _message = "Save completed.";
             }
-
-            _loadedHash = result.Data!.ContentHash;
-            success = true;
-            _message = "Save completed.";
-        }
-        finally
-        {
-            if (!_lifetime.IsCancellationRequested)
+            finally
             {
-                await _module!.InvokeVoidAsync("finishSave", _lifetime.Token, _editor, success);
+                if (!_lifetime.IsCancellationRequested)
+                {
+                    await _module!.InvokeVoidAsync("finishSave", _lifetime.Token, _editor, loadId, saveId, success);
+                }
             }
-        }
-    });
+        });
+    }
 
     private async Task<bool> ConfirmDiscardAsync()
     {
@@ -911,7 +1008,8 @@ public partial class Workspace
     {
         if (!_lifetime.IsCancellationRequested)
         {
-            await _module!.InvokeVoidAsync("endNavigation", _lifetime.Token, _editor);
+            var editable = _selected is { Status: ProjectStatus.Active, DeletionPending: false } && _loadId is not null;
+            await _module!.InvokeVoidAsync("endNavigation", _lifetime.Token, _editor, editable);
         }
     }
 
@@ -946,9 +1044,9 @@ public partial class Workspace
         {
             // Component disposal cancelled this operation.
         }
-        catch (Exception exception) when (exception is JSException or IOException or TimeoutException or OperationCanceledException)
+        catch (Exception exception) when (exception is JSDisconnectedException or JSException or IOException or TimeoutException or OperationCanceledException)
         {
-            _error = "The browser transfer did not complete or the connection was lost. Check the server state before retrying an uncertain operation. The editor draft is not automatically discarded.";
+            _error = "The browser transfer did not complete or the connection was lost. Copy any retained draft and reload the note if its editor state is uncertain. Check the server state before retrying an uncertain operation.";
         }
         finally
         {

@@ -283,19 +283,19 @@
         </nav>
         <section class="pm-content" aria-label="Note editor">
             <div class="pm-editor-toolbar">
-                <div class="pm-note-title" title="@(_loadedPath ?? "No note selected")">
+                <div class="pm-note-title" title="@EditorTitle()">
                     <MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Small" Color="Color.Primary" />
-                    <span>@(_loadedPath ?? "No note selected")</span>
+                    <span>@EditorTitle()</span>
                 </div>
                 <MudSpacer />
                 <MudIconButton Icon="@Icons.Material.Filled.Search" Size="Size.Small" Disabled="@(!CanManageLoadedNote())" OnClick="ShowEditorFindAsync" title="Find in note (Ctrl+F)" aria-label="Find in note" />
                 <MudMenu Icon="@Icons.Material.Filled.MoreVert" AriaLabel="Note actions" title="Note actions" Dense="true" Disabled="@(!CanManageLoadedNote())">
-                    <MudMenuItem Icon="@Icons.Material.Filled.Edit" OnClick="() => ShowNoteDialog(NoteAction.Rename)">Rename</MudMenuItem>
-                    <MudMenuItem Icon="@Icons.Material.Filled.DriveFileMove" OnClick="() => ShowNoteDialog(NoteAction.Move)">Move</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Filled.Edit" Disabled="@(!CanMutateLoadedNote())" OnClick="() => ShowNoteDialog(NoteAction.Rename)">Rename</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Filled.DriveFileMove" Disabled="@(!CanMutateLoadedNote())" OnClick="() => ShowNoteDialog(NoteAction.Move)">Move</MudMenuItem>
                     <MudMenuItem Icon="@Icons.Material.Filled.Refresh" OnClick="ReloadNoteAsync">Reload</MudMenuItem>
-                    <MudMenuItem Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error" OnClick="() => ShowNoteDialog(NoteAction.Delete)">Delete</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error" Disabled="@(!CanMutateLoadedNote())" OnClick="() => ShowNoteDialog(NoteAction.Delete)">Delete</MudMenuItem>
                 </MudMenu>
-                <MudIconButton Icon="@Icons.Material.Filled.Save" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanManageLoadedNote())" OnClick="SaveAsync" title="Save note" aria-label="Save note" />
+                <MudIconButton Icon="@Icons.Material.Filled.Save" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanMutateLoadedNote())" OnClick="SaveAsync" title="Save note" aria-label="Save note" />
             </div>
             <div class="pm-mode-bar">
                 <MudIconButton Icon="@Icons.Material.Filled.Code" Size="Size.Small" Variant="@(_editorMode == EditorMode.Editor ? Variant.Filled : Variant.Text)" Color="@(_editorMode == EditorMode.Editor ? Color.Primary : Color.Default)" Disabled="@(!_ready || _busy)" OnClick="() => SetEditorModeAsync(EditorMode.Editor)" title="Editor" aria-label="Editor view" aria-pressed="@(_editorMode == EditorMode.Editor ? "true" : "false")" />

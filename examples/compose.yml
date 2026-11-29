@@ -7,11 +7,14 @@ services:
       TZ: ${TZ:-UTC}
       ProjectMemory__LogLevel: ${PROJECT_MEMORY_LOG_LEVEL:-Warning}
       ProjectMemory__BearerToken: ${PROJECT_MEMORY_BEARER_TOKEN:-}
+      ProjectMemory__EnableWebInterface: "${PROJECT_MEMORY_ENABLE_WEB_INTERFACE:-false}"
+      ProjectMemory__AdminPassword: "${PROJECT_MEMORY_ADMIN_PASSWORD:-}"
     volumes:
       - project-memory-data:/data
     # Local access by default. Adapt port/network exposure to your deployment.
     ports:
       - "127.0.0.1:8000:8000"
+      # - "127.0.0.1:8080:8080" # Optional: publish the enabled web listener for local access.
 
   # Optional: Openai secure MCP tunnel (recommended over direct access)
   openai-tunnel:

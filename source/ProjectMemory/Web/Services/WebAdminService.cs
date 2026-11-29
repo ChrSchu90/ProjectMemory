@@ -63,6 +63,25 @@ internal sealed class WebAdminService(AuthenticationStateProvider authentication
     }
 
     /// <summary>
+    /// Refreshes the selected project's inventory state independently of pagination.
+    /// </summary>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="token">Cancellation during lookup.</param>
+    /// <returns>The current snapshot, including pending deletion, or a structured error.</returns>
+    internal Task<AdministrationResponse<ProjectAdministrationState>> GetProjectAsync(Guid id, CancellationToken token)
+    {
+        return ExecuteAsync(async authorize =>
+        {
+            authorize();
+            var project = await projects.FindByIdAsync(id, token);
+            authorize();
+            return project is null
+                ? AdministrationResponse<ProjectAdministrationState>.Failure(ErrorCode.ProjectNotFound)
+                : AdministrationResponse<ProjectAdministrationState>.Success(project);
+        }, token);
+    }
+
+    /// <summary>
     /// Creates an active project and its exact initial binding in one transaction.
     /// </summary>
     /// <param name="name">The requested project name.</param>

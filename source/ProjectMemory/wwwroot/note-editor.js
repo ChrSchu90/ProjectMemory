@@ -19,10 +19,11 @@ function dirty(current) {
 
 function showStatus(current) {
     current.status.textContent = !current.loaded ? "No note selected" : dirty(current) ? "Unsaved changes" : "No unsaved changes";
+    if (current.loaded && (!current.loadId || !current.projectEditable)) current.status.textContent += " · Read-only";
 }
 
-function readOnly(current, enabled) {
-    current.editor.updateOptions({ readOnly: enabled });
+function updateReadOnly(current) {
+    current.editor.updateOptions({ readOnly: !current.loaded || !current.loadId || !current.projectEditable || current.navigating || current.snapshot !== null });
 }
 
 function replaceModel(current, text) {
@@ -215,7 +216,8 @@ export async function initialize(host, status, darkMode, preview, previewContent
         suggestOnTriggerCharacters: false
     });
     const current = {
-        original: "", loaded: false, snapshot: null, host, status, editor, monaco, preview, previewContent, previewStatus, receiver,
+        original: "", loaded: false, loadId: null, pendingLoad: null, projectEditable: false, navigating: false,
+        snapshot: null, saveId: null, host, status, editor, monaco, preview, previewContent, previewStatus, receiver,
         mode: "editor", allowImages: false, generation: 0, renderedGeneration: -1, previewTimer: null, previewInFlight: false,
         scrollPoints: null, layoutFrame: null, ignorePreviewScroll: null, ignoreEditorScroll: null
     };
@@ -300,34 +302,60 @@ export async function showFind(host) {
 
 export function clear(host) {
     const current = state(host);
+    current.pendingLoad = null;
+    current.loadId = null;
+    current.projectEditable = false;
+    current.snapshot = null;
+    current.saveId = null;
+    updateReadOnly(current);
     current.mode = "editor";
     current.allowImages = false;
     clearPreview(current);
     replaceModel(current, "");
-    readOnly(current, true);
     current.original = "";
     current.loaded = false;
-    current.snapshot = null;
     showStatus(current);
 }
 
-export async function load(host, reference, length) {
+export async function load(host, reference, length, loadId) {
     const current = state(host);
-    const bytes = await reference.arrayBuffer();
-    const framed = new Uint8Array(bytes);
-    if (framed.byteLength !== length || framed.byteLength < 1 || framed.byteLength > maxBytes + 1 || framed[0] !== 1) throw new Error("Incomplete note transfer.");
-    // The server already removed the file BOM; do not strip another leading U+FEFF.
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(framed.subarray(1));
-    replaceModel(current, text);
-    // The image opt-in belongs to the loaded note, not to future notes or projects.
-    current.allowImages = false;
-    clearPreview(current);
-    current.original = text;
-    current.loaded = true;
+    if (!loadId) throw new Error("Missing note identity.");
+    const pending = Symbol();
+    current.pendingLoad = pending;
+    current.loadId = null;
     current.snapshot = null;
-    readOnly(current, false);
+    current.saveId = null;
+    updateReadOnly(current);
+    try {
+        const bytes = await reference.arrayBuffer();
+        // A transfer may finish after the server has abandoned it or started another navigation.
+        if (current.pendingLoad !== pending || !host.isConnected) throw new Error("Note load was superseded.");
+        const framed = new Uint8Array(bytes);
+        if (framed.byteLength !== length || framed.byteLength < 1 || framed.byteLength > maxBytes + 1 || framed[0] !== 1) throw new Error("Incomplete note transfer.");
+        // The server already removed the file BOM; do not strip another leading U+FEFF.
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(framed.subarray(1));
+        replaceModel(current, text);
+        // The image opt-in belongs to the loaded note, not to future notes or projects.
+        current.allowImages = false;
+        clearPreview(current);
+        current.original = text;
+        current.loaded = true;
+        current.projectEditable = true;
+        current.loadId = loadId;
+        updateReadOnly(current);
+        showStatus(current);
+        schedulePreview(current, 0);
+    } finally {
+        if (current.pendingLoad === pending) current.pendingLoad = null;
+    }
+}
+
+export function setProjectEditable(host, editable) {
+    const current = state(host);
+    current.pendingLoad = null;
+    current.projectEditable = editable;
+    updateReadOnly(current);
     showStatus(current);
-    schedulePreview(current, 0);
 }
 
 function frame(text) {
@@ -342,34 +370,44 @@ function frame(text) {
     return payload;
 }
 
-export function capture(host) {
+export function capture(host, loadId, saveId) {
     const current = state(host);
-    if (!current.loaded || current.snapshot !== null) throw new Error("No saveable note.");
+    if (!loadId || current.loadId !== loadId || !current.loaded || !current.projectEditable || current.navigating || current.snapshot !== null || !saveId) throw new Error("No saveable note matching the requested identity.");
     const text = value(current);
     const payload = frame(text);
     current.snapshot = text;
-    readOnly(current, true);
+    current.saveId = saveId;
+    updateReadOnly(current);
     return payload;
 }
 
-export function finishSave(host, succeeded) {
+export function finishSave(host, loadId, saveId, succeeded) {
     const current = state(host);
-    if (succeeded && current.snapshot !== null) current.original = current.snapshot;
+    // A delayed acknowledgement must not change a newer model or save snapshot.
+    if (current.loadId !== loadId || current.saveId !== saveId || current.snapshot === null) return;
+    if (succeeded) current.original = current.snapshot;
     current.snapshot = null;
-    readOnly(current, !current.loaded);
+    current.saveId = null;
+    updateReadOnly(current);
     showStatus(current);
 }
 
 export function beginNavigation(host) {
     const current = state(host);
     if (dirty(current) && !window.confirm("Discard unsaved changes to this note?")) return false;
-    readOnly(current, true);
+    current.pendingLoad = null;
+    current.navigating = true;
+    updateReadOnly(current);
     return true;
 }
 
-export function endNavigation(host) {
+export function endNavigation(host, editable) {
     const current = state(host);
-    readOnly(current, !current.loaded);
+    current.pendingLoad = null;
+    current.navigating = false;
+    current.projectEditable = editable;
+    updateReadOnly(current);
+    showStatus(current);
 }
 
 export function confirmRemoval(context) {

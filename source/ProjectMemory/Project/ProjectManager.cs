@@ -207,6 +207,17 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
     }
 
     /// <summary>
+    /// Reads the inventory state of a project independently of the current page, including pending deletion.
+    /// </summary>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="token">Cancellation during lookup.</param>
+    /// <returns>The current snapshot, or null if the project no longer exists.</returns>
+    internal Task<ProjectAdministrationState?> FindByIdAsync(Guid id, CancellationToken token)
+    {
+        return registry.FindAdministrationStateAsync(id, token);
+    }
+
+    /// <summary>
     /// Runs an explicitly selected administrative operation under the same admission as MCP.
     /// </summary>
     /// <typeparam name="T">Operation result type.</typeparam>
