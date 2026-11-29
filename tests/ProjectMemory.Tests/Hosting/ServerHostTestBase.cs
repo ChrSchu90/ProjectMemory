@@ -139,7 +139,7 @@ public abstract class ServerHostTestBase
         {
             var failure = content.GetProperty("error");
             Assert.AreEqual(error, failure.GetProperty("code").GetString());
-            Assert.AreEqual(error is "SCAN_LIMIT" or "SEARCH_TIMEOUT" ? JsonValueKind.Object : JsonValueKind.Null, failure.GetProperty("details").ValueKind);
+            Assert.AreEqual(error is "SCAN_LIMIT" or "SEARCH_TIMEOUT" or "PATCH_LIMIT" or "PATCH_TIMEOUT" ? JsonValueKind.Object : JsonValueKind.Null, failure.GetProperty("details").ValueKind);
             Assert.AreEqual(JsonValueKind.Null, content.GetProperty("data").ValueKind);
         }
         else

@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Patching;
 using ProjectMemory.Project;
 using ProjectMemory.Search;
 
@@ -18,9 +19,10 @@ using ProjectMemory.Search;
 /// <param name="manager">The context and project access coordinator.</param>
 /// <param name="storeFiles">The bounded Markdown store.</param>
 /// <param name="search">The bounded ripgrep search adapter.</param>
+/// <param name="patches">The bounded Git patch adapter.</param>
 /// <param name="logger">The logger for safe storage diagnostics.</param>
 [McpServerToolType]
-internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFiles, RipgrepSearchService search, ILogger<MemoryTools> logger)
+internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFiles, RipgrepSearchService search, GitPatchService patches, ILogger<MemoryTools> logger)
 {
     #region Static Fields
 
@@ -116,7 +118,7 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     /// <param name="cancellationToken">Cancellation before access.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "read_memory", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryReadResult>))]
-    [Description("Read the complete Markdown file by default, or select a line range and optionally limit UTF-8 bytes with max_bytes. Follow next_byte_offset using the same line range; verify project_id, path, content_hash and contiguous offsets. The hash covers the whole original file. is_complete describes this response only; obtain complete untruncated content before update_memory.")]
+    [Description("Read the complete Markdown file by default, or select a line range and optionally limit UTF-8 bytes with max_bytes. Follow next_byte_offset using the same line range; verify project_id, path, content_hash and contiguous offsets. The hash covers the whole original file. is_complete describes this response only; obtain complete untruncated content before update_memory. For patch_memory, read the affected text and enough context with the same whole-file hash.")]
     public Task<CallToolResult> ReadMemoryAsync(
         [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
@@ -136,9 +138,9 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     /// </summary>
     /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
     /// <param name="expected_project_id">Project UUID from read_memory for the same context and path; not a project selector.</param>
+    /// <param name="expected_content_hash">Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits.</param>
     /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
     /// <param name="content">Complete UTF-8 Markdown text without NUL characters, up to 1048576 bytes.</param>
-    /// <param name="expected_content_hash">Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits.</param>
     /// <param name="cancellationToken">Cancellation before access or commit.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "update_memory", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryChangeResult>))]
@@ -146,9 +148,9 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     public Task<CallToolResult> UpdateMemoryAsync(
         [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Project UUID from read_memory for the same context and path; not a project selector.")] string expected_project_id,
+        [Description("Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
         [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
         [Description("Complete UTF-8 Markdown text without NUL characters, up to 1048576 bytes."), MaxLength(MemoryFileStore.MaximumBytes)] string content,
-        [Description("Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
         CancellationToken cancellationToken = default)
     {
         if (!MemoryManager.ValidHash(expected_content_hash))
@@ -157,12 +159,33 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     }
 
     /// <summary>
+    /// Applies a Git unified diff to one existing Markdown note after verifying the project identity and original raw hash.
+    /// </summary>
+    /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
+    /// <param name="expected_project_id">Project UUID from read_memory for the same context and path; not a project selector.</param>
+    /// <param name="expected_content_hash">Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits.</param>
+    /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
+    /// <param name="patch">A Git unified diff modifying only the existing note, up to 2097152 UTF-8 bytes.</param>
+    /// <param name="cancellationToken">Cancellation during admission or before publication.</param>
+    /// <returns>The versioned tool result with matching JSON text fallback.</returns>
+    [McpServerTool(Name = "patch_memory", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryChangeResult>))]
+    [Description("Apply a Git unified diff to one existing Markdown note using the project UUID and whole-file SHA-256 from read_memory. Read the affected original text and sufficient context; a full read is not required. Use a/ and b/ paths matching path. No file creation, deletion, rename, copy, mode change or binary patch. Git checks applicability before atomic publication. Reread and reconcile on CONFLICT, stop on PROJECT_MISMATCH, and respect client approval requirements.")]
+    public Task<CallToolResult> PatchMemoryAsync(
+        [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
+        [Description("Project UUID from read_memory for the same context and path; not a project selector.")] string expected_project_id,
+        [Description("Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
+        [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
+        [Description("Git unified diff, up to 2097152 UTF-8 bytes, for one existing Markdown file. No command-line options or code fences. Result must be valid UTF-8 without NUL and no larger than 1048576 bytes."), MaxLength(GitPatchService.MaximumPatchBytes)] string patch,
+        CancellationToken cancellationToken = default) =>
+        AdministrationTools.ExecuteAsync(() => patches.RunAsync(context_id, expected_project_id, expected_content_hash, path, patch, cancellationToken), logger);
+
+    /// <summary>
     /// Delete only this Markdown file if the project UUID and current raw bytes match the expected values.
     /// </summary>
     /// <param name="context_id">The exact case-sensitive bound git:, chat: or local: context ID.</param>
     /// <param name="expected_project_id">Project UUID from read_memory for the same context and path; not a project selector.</param>
-    /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
     /// <param name="expected_content_hash">Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits.</param>
+    /// <param name="path">Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes.</param>
     /// <param name="cancellationToken">Cancellation before access or commit.</param>
     /// <returns>The versioned tool result with matching JSON text fallback.</returns>
     [McpServerTool(Name = "delete_memory", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true, OutputSchemaType = typeof(AdministrationResponse<MemoryChangeResult>))]
@@ -170,8 +193,8 @@ internal sealed class MemoryTools(MemoryManager manager, MemoryFileStore storeFi
     public Task<CallToolResult> DeleteMemoryAsync(
         [Description("The exact case-sensitive bound git:, chat: or local: context ID."), RegularExpression("^(git|chat|local):[!-~]{1,255}$")] string context_id,
         [Description("Project UUID from read_memory for the same context and path; not a project selector.")] string expected_project_id,
-        [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
         [Description("Whole-file SHA-256 from read_memory for the same context and path, as 64 hexadecimal digits."), RegularExpression("^[0-9a-fA-F]{64}$")] string expected_content_hash,
+        [Description("Exact slash-separated relative .md path, up to 16 components and 1024 UTF-8 bytes."), MaxLength(1024)] string path,
         CancellationToken cancellationToken = default)
     {
         if (!MemoryManager.ValidHash(expected_content_hash))

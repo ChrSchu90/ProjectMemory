@@ -44,7 +44,7 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
     #region Tests
 
     /// <summary>
-    /// Verifies that a real MCP SDK client discovers tools and completes isolated Markdown CRUD and PCRE2 search through both supported protocol revisions.
+    /// Verifies that a real MCP SDK client discovers tools and completes isolated Markdown CRUD, targeted patching and PCRE2 search through both supported protocol revisions.
     /// </summary>
     /// <param name="protocolVersion">The MCP revision to negotiate with the test server.</param>
     /// <param name="token">The optional bearer token used by the test server and client.</param>
@@ -71,7 +71,7 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
         CollectionAssert.AreEquivalent(new[]
         {
             "archive_project", "bind_context", "create_memory", "create_project", "delete_memory", "delete_project",
-            "list_context_bindings", "list_memories", "list_projects", "reactivate_project", "read_memory",
+            "list_context_bindings", "list_memories", "list_projects", "patch_memory", "reactivate_project", "read_memory",
             "resolve_context", "search_memories", "unbind_context", "update_memory"
         }, names);
 
@@ -132,6 +132,39 @@ public sealed class McpClientWorkflowTests : ServerHostTestBase
             ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["path"] = MemoryPath, ["content"] = "Wrong write", ["expected_content_hash"] = new string('0', 64)
         }, cancellationToken, "CONFLICT");
         Assert.AreEqual(content, await File.ReadAllTextAsync(file, cancellationToken));
+
+        var targeted = await CallAsync(client, "read_memory", new()
+        {
+            ["context_id"] = FirstContext, ["path"] = MemoryPath, ["start_line"] = 2, ["line_count"] = 2
+        }, cancellationToken);
+        Assert.IsFalse(targeted.GetProperty("data").GetProperty("is_complete").GetBoolean());
+        Assert.AreEqual(hash, targeted.GetProperty("data").GetProperty("content_hash").GetString());
+        var patchArguments = new Dictionary<string, object?>
+        {
+            ["context_id"] = FirstContext, ["expected_project_id"] = firstId, ["expected_content_hash"] = hash, ["path"] = MemoryPath,
+            ["patch"] = "--- a/Notes/session.md\n+++ b/Notes/session.md\n@@ -2,2 +2,2 @@\n issue: PM-42\n-Keep this note.\n+Keep this patched note.\n"
+        };
+        var patched = await CallAsync(client, "patch_memory", patchArguments, cancellationToken);
+        const string patchedContent = "# Session\nissue: PM-42\nKeep this patched note.\n";
+        Assert.AreEqual(firstId, patched.GetProperty("data").GetProperty("project_id").GetString());
+        Assert.AreEqual(MemoryPath, patched.GetProperty("data").GetProperty("path").GetString());
+        hash = patched.GetProperty("data").GetProperty("content_hash").GetString()!;
+        Assert.AreEqual(Hash(patchedContent), hash);
+        Assert.AreEqual(patchedContent, await File.ReadAllTextAsync(file, cancellationToken));
+        await CallAsync(client, "patch_memory", patchArguments, cancellationToken, "CONFLICT");
+        patchArguments["expected_content_hash"] = hash;
+        await CallAsync(client, "patch_memory", patchArguments, cancellationToken, "INVALID_PATCH");
+        patchArguments["expected_project_id"] = secondId;
+        await CallAsync(client, "patch_memory", patchArguments, cancellationToken, "PROJECT_MISMATCH");
+        patchArguments["expected_project_id"] = firstId;
+        patchArguments["patch"] = new string('\u00e9', 1048577);
+        var limited = await CallAsync(client, "patch_memory", patchArguments, cancellationToken, "PATCH_LIMIT");
+        var details = limited.GetProperty("error").GetProperty("details");
+        Assert.AreEqual("patch_bytes", details.GetProperty("reason").GetString());
+        Assert.AreEqual(2097152, details.GetProperty("limit").GetInt32());
+        Assert.AreEqual("bytes", details.GetProperty("unit").GetString());
+        Assert.AreEqual(patchedContent, await File.ReadAllTextAsync(file, cancellationToken));
+        Assert.AreEqual(otherContent, await File.ReadAllTextAsync(otherFile, cancellationToken));
 
         const string replacement = "# Session\nResolved issue.\n";
         var updated = await CallAsync(client, "update_memory", new()

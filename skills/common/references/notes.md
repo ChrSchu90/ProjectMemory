@@ -4,6 +4,7 @@
 
 - [Storage model](#storage-model)
 - [Create without duplicates](#create-without-duplicates)
+- [Targeted CAS patch](#targeted-cas-patch)
 - [Full-file CAS update](#full-file-cas-update)
 - [Deletion and uncertain outcomes](#deletion-and-uncertain-outcomes)
 - [Durable documentation](#durable-documentation)
@@ -12,7 +13,7 @@
 
 Every memory is a plain UTF-8 `.md` file addressed by its **exact project-relative path** within a selected server-owned project UUID root. Valid file paths are slash-separated, at most 16 components and 1,024 UTF-8 bytes in total; no component may be empty or start/end with a dot or space, and components use permitted letters, numbers, spaces, dots, hyphens, and underscores. Each component is at most 255 UTF-8 bytes. Prefer portable names that avoid Windows reserved device names such as `CON.md`, `NUL.md`, `COM1.md` or a parent folder named `AUX`; these are invalid on Windows. Do not supply absolute paths, `..`, a host storage root, titles, note UUIDs, or permalinks as selectors.
 
-Keep notes reasonably small. Creation and updates reject NUL (U+0000) characters with `INVALID_CONTENT`. Existing or offline-imported NUL-containing files remain excluded from search; they may still be read, repaired with NUL-free replacement content, or explicitly deleted using the project UUID and hash checks. No mandatory frontmatter, structured observation schema, database note index, graph, note lifecycle state, or server-side note ranking exists. User documentation conventions take priority; see [Note conventions](note-conventions.md) for optional defaults.
+Keep notes reasonably small. Creation, updates and patch results reject NUL (U+0000) characters with `INVALID_CONTENT`. Existing or offline-imported NUL-containing files remain excluded from search and cannot be patched; they may still be read, repaired with NUL-free replacement content, or explicitly deleted using the project UUID and hash checks. No mandatory frontmatter, structured observation schema, database note index, graph, note lifecycle state, or server-side note ranking exists. User documentation conventions take priority; see [Note conventions](note-conventions.md) for optional defaults.
 
 ## Create without duplicates
 
@@ -33,13 +34,38 @@ Prefer the default full-file read. If the client cannot reliably deliver a large
 
 See [MCP interface](mcp-interface.md) for parameter bounds and exact read extent semantics.
 
+## Targeted CAS patch
+
+Use `patch_memory(context_id, expected_project_id, expected_content_hash, path, patch)` for a targeted append, insert, replacement or removal within one existing note. Full-file replacement remains available through `update_memory`; no file move or merge operation is provided.
+
+1. Read the original affected text and sufficient surrounding context via `read_memory` in the exact same context and path. A line range or byte pages may suffice; the read returns the full original raw SHA-256 even for a partial range. Verify matching project UUID, path, hash and total size across any pages used, and do not reconstruct hunks from truncated or stale excerpts.
+2. Build an ordinary Git unified diff with the same project-relative `a/` and `b/` path. Include sufficient unambiguous context (normally three lines on each side where available) and preserve exact UTF-8 text, BOM, line endings and trailing whitespace. Git may relocate a hunk based on matching context, not just its declared line number. If the context is ambiguous, read more before generating the diff. For a missing final newline use the standard `\ No newline at end of file` marker. No synthetic blob hashes are required.
+3. Send the original `project_id` and `content_hash` as `expected_project_id` and `expected_content_hash`. Send the raw diff, not Markdown code fences, CLI flags or a shell command. The diff may have multiple hunks but may modify only the one existing file; no file creation, deletion, rename, copy, mode change or binary patch. To empty an existing note use a full Git diff with a `diff --git` header and both original paths (not `/dev/null`).
+4. Check the actual application envelope and returned project UUID, path and whole-file hash. Git's applicability check and application run on a private copy; the server holds the project's write guard through atomic publication. A byte-identical result returns the same hash. Client confirmation may be required because the tool is annotated destructive.
+5. On `CONFLICT` or `INVALID_PATCH`, reread and reconcile the relevant current text and enough context within the original project before rebuilding the diff. Do not attach a new hash to stale hunks. Stop on `PROJECT_MISMATCH` or suspected reassignment. If a patch would exceed the input budget, use smaller independently justified edits or a full-read `update_memory` as appropriate, respecting the original approval boundary. Verify uncertain outcomes before retrying.
+
+**Illustrative diff only** for `architecture/context-routing.md`:
+
+```diff
+diff --git a/architecture/context-routing.md b/architecture/context-routing.md
+--- a/architecture/context-routing.md
++++ b/architecture/context-routing.md
+@@ -1,2 +1,3 @@
+ # Context routing
+-Use an exact context ID.
++Use the exact case-sensitive context ID.
++Verify the bound project UUID before mutations.
+```
+
+The `patch` input limit is 2 MiB (including headers, context and removed text); the original and final file limits remain 1 MiB. Patches require valid UTF-8 original and resulting content without NUL. For legacy NUL-containing notes use the existing full replacement repair procedure instead. See [Errors](errors.md) for patch failures and recovery guidance.
+
 ## Full-file CAS update
 
-`update_memory` replaces **all** file bytes. The agent must preserve any unrelated valid content that should remain; there is no patch, section edit, move, or merge tool.
+`update_memory` replaces **all** file bytes. The agent must preserve any unrelated valid content that should remain. Prefer `patch_memory` for targeted changes.
 
-1. Use `read_memory(context_id, path)` for the **complete** current content, `project_id` and `content_hash`; omit all optional parameters for a full read. Check `is_complete`, `byte_offset`, `returned_bytes` and `total_bytes`, and ensure the client has not truncated the content. If necessary, use the byte pagination procedure below. A whole-file hash from a partial response does not establish completeness. Do not update unless the entire original content is available.
+1. Use `read_memory(context_id, path)` for the **complete** current content, `project_id` and `content_hash`; omit all optional parameters for a full read. Check `is_complete`, `byte_offset`, `returned_bytes` and `total_bytes`, and ensure the client has not truncated the content. If necessary, use the byte pagination procedure above. A whole-file hash from a partial response does not establish completeness. Do not update unless the entire original content is available.
 2. Prepare the full, coherent replacement in English, preserving unrelated content, exact technical literals, evidence, and any important supersession rationale. Avoid silent changes to confirmed project decisions.
-3. Call `update_memory(context_id, expected_project_id, path, content, expected_content_hash)` with **the project UUID and hash from that complete read**. The hash represents SHA-256 of the original raw bytes, not a hash of normalized text, a line excerpt, or regenerated Markdown.
+3. Call `update_memory(context_id, expected_project_id, expected_content_hash, path, content)` with **the project UUID and hash from that complete read**. The hash represents SHA-256 of the original raw bytes, not a hash of normalized text, a line excerpt, or regenerated Markdown.
 4. Do **not** perform a redundant second read immediately before each update merely as a ritual: the server checks the active binding, expected project UUID and CAS while holding the project's write guard. Another writer changing the file will yield `CONFLICT`.
 5. On `CONFLICT`, reread the full current file in the same context and path, require the original project UUID, compare with the intended change, reconcile without losing others' edits, and use the new hash for any safe retry. Stop on `PROJECT_MISMATCH`, persistent conflicts or suspected reassignment; never replace the UUID just to retry an old mutation; never combine a hash and content from different notes or contexts. Ask when incompatible edits or changed decisions require judgement. Never retry by reusing a stale hash or replace content blindly.
 6. Inspect the actual MCP result, `ok`, `error`, and returned `project_id` and `content_hash`. Read back when the change is important or a result is uncertain. A successful write with an unambiguous result does not require a routine verification read. A client confirmation may still be required because the current tool is marked destructive, even for a routine document update.
@@ -51,18 +77,18 @@ read_memory(context_id="chat:MyProject", path="architecture/context-routing.md")
   -> data.project_id, data.content and data.content_hash (from the entire file)
 update_memory(context_id="chat:MyProject",
               expected_project_id=<UUID returned by full read>,
+              expected_content_hash=<hash returned by full read>,
               path="architecture/context-routing.md",
-              content=<complete revised English Markdown>,
-              expected_content_hash=<hash returned by full read>)
+              content=<complete revised English Markdown>)
 ```
 
 Do not submit placeholder context IDs, placeholder UUIDs or hash strings, or the pseudo-call notation verbatim.
 
 ## Deletion and uncertain outcomes
 
-`delete_memory(context_id, expected_project_id, path, expected_content_hash)` deletes one exact file after verifying the expected project and raw-byte CAS. Obtain explicit user approval for the **named file** and intended loss; then ensure the exact target, project UUID and current full-file hash are known from `read_memory`. Reconcile a changed target and confirm again if the authorized deletion would now remove materially different content. Refuse ambiguous bulk deletion or unapproved reorganization. Project deletion is a distinct single destructive administrative call and permanently removes all notes and bindings; approval must identify the actual target project UUID.
+`delete_memory(context_id, expected_project_id, expected_content_hash, path)` deletes one exact file after verifying the expected project and raw-byte CAS. Obtain explicit user approval for the **named file** and intended loss; then ensure the exact target, project UUID and current full-file hash are known from `read_memory`. Reconcile a changed target and confirm again if the authorized deletion would now remove materially different content. Refuse ambiguous bulk deletion or unapproved reorganization. Project deletion is a distinct single destructive administrative call and permanently removes all notes and bindings; approval must identify the actual target project UUID.
 
-If a call times out, the client disconnects, or confirmation is ambiguous, **do not assume success or failure and blindly repeat** a creation, replacement, or deletion. Where possible, reread the exact path or list in the same context, verify the original project UUID, and check the visible state and discuss ambiguity before further mutation. A changed or unavailable binding prevents verification of the original target. Failure to verify means the outcome remains unknown.
+If a call times out, the client disconnects, or confirmation is ambiguous, **do not assume success or failure and blindly repeat** a creation, replacement, patch, or deletion. Where possible, reread the exact path or list in the same context, verify the original project UUID, and check the visible state and discuss ambiguity before further mutation. A changed or unavailable binding prevents verification of the original target. Failure to verify means the outcome remains unknown.
 
 Manual edits, bulk imports, backup and restore of the private `/data` volume are **operator tasks performed only when the service is fully stopped**. Do not suggest editing service storage concurrently with a running service.
 

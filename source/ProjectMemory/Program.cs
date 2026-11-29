@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using ProjectMemory.Hosting;
 using ProjectMemory.MemoryFiles;
+using ProjectMemory.Patching;
 using ProjectMemory.Search;
 using ProjectMemory.Tools;
 using Serilog;
@@ -43,6 +44,11 @@ catch (OptionsValidationException exception)
 catch (MemoryFileException exception) when (exception.Code == ErrorCode.SearchUnavailable)
 {
     Log.Fatal("Search startup validation failed: cannot execute or validate rg. Install ripgrep v{Version} or newer with PCRE2 and ensure rg is on PATH.", RipgrepSearchService.MinimumRipgrepVersion);
+    return 1;
+}
+catch (MemoryFileException exception) when (exception.Code == ErrorCode.PatchUnavailable)
+{
+    Log.Fatal("Patch startup validation failed: cannot execute or validate git. Install Git v{Version} or newer and ensure git is on PATH.", GitPatchService.MinimumGitVersion);
     return 1;
 }
 catch (Exception exception)

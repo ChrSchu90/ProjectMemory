@@ -32,13 +32,13 @@ internal enum ErrorReason
     IgnoreFileBytes,
 
     /// <summary>
-    /// The accumulated search standard output exceeded its byte budget.
+    /// The accumulated standard output exceeded its byte budget.
     /// </summary>
     [JsonStringEnumMemberName("stdout_bytes")]
     StdoutBytes,
 
     /// <summary>
-    /// A search process exceeded its standard error byte budget.
+    /// A search or patch exceeded its standard error byte budget.
     /// </summary>
     [JsonStringEnumMemberName("stderr_bytes")]
     StderrBytes,
@@ -68,8 +68,14 @@ internal enum ErrorReason
     ContextLines,
 
     /// <summary>
-    /// The search exceeded its overall time budget.
+    /// The search or patch exceeded its overall time budget.
     /// </summary>
     [JsonStringEnumMemberName("deadline")]
-    Deadline
+    Deadline,
+
+    /// <summary>
+    /// The UTF-8 patch input exceeded its byte budget.
+    /// </summary>
+    [JsonStringEnumMemberName("patch_bytes")]
+    PatchBytes
 }

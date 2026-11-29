@@ -15,6 +15,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Database;
 using ProjectMemory.Hosting;
+using ProjectMemory.MemoryFiles;
 using ProjectMemory.Routing;
 using ProjectMemory.Search;
 using ProjectMemory.Tools;
@@ -319,6 +320,42 @@ public sealed class ServerHostTests : ServerHostTestBase
     }
 
     /// <summary>
+    /// Verifies that startup refuses an unexpected workspace entry and removes only abandoned workspaces after repair.
+    /// </summary>
+    /// <returns>A task that completes when startup cleanup and persistent data preservation have been verified.</returns>
+    [TestMethod]
+    public async Task StartupCleansOnlyOwnedPatchWorkspaces()
+    {
+        var root = Fixture.CreateRoot();
+        try
+        {
+            var patchRoot = Path.Combine(root, ".patch-workspaces");
+            var abandoned = Path.Combine(patchRoot, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(abandoned);
+            var oldCopy = Path.Combine(abandoned, "note.md");
+            var unexpected = Path.Combine(patchRoot, "unexpected");
+            var persistent = Path.Combine(root, "sentinel.md");
+            await File.WriteAllTextAsync(oldCopy, "old copy");
+            await File.WriteAllTextAsync(unexpected, "unknown");
+            await File.WriteAllTextAsync(persistent, "persistent");
+            var failure = await Assert.ThrowsExactlyAsync<MemoryFileException>(() => Fixture.StartAsync(root: root, ownsRoot: false));
+            Assert.AreEqual(ErrorCode.UnsafePath, failure.Code);
+            Assert.AreEqual("old copy", await File.ReadAllTextAsync(oldCopy));
+            Assert.AreEqual("unknown", await File.ReadAllTextAsync(unexpected));
+            Assert.IsFalse(File.Exists(Path.Combine(root, "ProjectMemory.db")));
+            File.Delete(unexpected);
+            await using var host = await Fixture.StartAsync(root: root, ownsRoot: false);
+            Assert.HasCount(0, Directory.GetFileSystemEntries(patchRoot));
+            Assert.AreEqual("persistent", await File.ReadAllTextAsync(persistent));
+        }
+        finally
+        {
+            ContextOptions.ClearPool(Path.Combine(root, "ProjectMemory.db"));
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
     /// Verifies that port 8000 defaults to local loopback or container interfaces unless a listener is explicitly configured.
     /// </summary>
     /// <param name="container">The container marker supplied by the runtime environment.</param>
@@ -433,13 +470,13 @@ public sealed class ServerHostTests : ServerHostTestBase
 
     private static void AssertToolDiscovery(JsonElement tools)
     {
-        CollectionAssert.AreEquivalent(new[] { "list_projects", "create_project", "archive_project", "reactivate_project", "resolve_context", "list_context_bindings", "bind_context", "unbind_context", "create_memory", "read_memory", "update_memory", "delete_memory", "delete_project", "list_memories", "search_memories" }, tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "list_projects", "create_project", "archive_project", "reactivate_project", "resolve_context", "list_context_bindings", "bind_context", "unbind_context", "create_memory", "read_memory", "update_memory", "patch_memory", "delete_memory", "delete_project", "list_memories", "search_memories" }, tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()).ToArray());
 
         foreach (var tool in tools.EnumerateArray())
         {
             Assert.IsFalse(string.IsNullOrWhiteSpace(tool.GetProperty("description").GetString()));
             Assert.IsTrue(tool.TryGetProperty("outputSchema", out _));
-            Assert.AreEqual(tool.GetProperty("name").GetString() is "unbind_context" or "update_memory" or "delete_memory" or "delete_project", tool.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());
+            Assert.AreEqual(tool.GetProperty("name").GetString() is "unbind_context" or "update_memory" or "patch_memory" or "delete_memory" or "delete_project", tool.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());
             var output = tool.GetProperty("outputSchema");
             CollectionAssert.AreEquivalent(new[] { "contract_version", "ok", "data", "error" }, output.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
             CollectionAssert.AreEquivalent(new[] { "contract_version", "ok", "data", "error" }, output.GetProperty("required").EnumerateArray().Select(value => value.GetString()).ToArray());
@@ -451,7 +488,7 @@ public sealed class ServerHostTests : ServerHostTestBase
                 "resolve_context" => new[] { "context_id", "project_id", "project_name" },
                 "list_context_bindings" => new[] { "bindings", "offset", "limit", "has_more" },
                 "bind_context" => new[] { "context_id", "project_id", "changed" },
-                "create_memory" or "update_memory" or "delete_memory" => new[] { "project_id", "path", "content_hash" },
+                "create_memory" or "update_memory" or "patch_memory" or "delete_memory" => new[] { "project_id", "path", "content_hash" },
                 "read_memory" => new[] { "project_id", "path", "content_hash", "content", "total_bytes", "byte_offset", "returned_bytes", "is_complete", "next_byte_offset" },
                 "list_memories" => new[] { "project_id", "paths", "offset", "limit", "has_more" },
                 "search_memories" => new[] { "project_id", "view", "matches", "files", "counts", "context", "offset", "limit", "has_more", "limited_by_request" },
@@ -499,6 +536,16 @@ public sealed class ServerHostTests : ServerHostTestBase
                     Assert.IsTrue(properties.GetProperty("expected_content_hash").GetProperty("description").GetString()!.Contains("read_memory", StringComparison.Ordinal));
                     Assert.IsTrue(properties.GetProperty("content").GetProperty("description").GetString()!.Contains("without NUL", StringComparison.Ordinal));
                     break;
+                case "patch_memory":
+                    Assert.IsTrue(description.Contains("whole-file SHA-256", StringComparison.Ordinal));
+                    Assert.IsTrue(description.Contains("a full read is not required", StringComparison.Ordinal));
+                    var patchAnnotations = tool.GetProperty("annotations");
+                    Assert.IsFalse(patchAnnotations.GetProperty("readOnlyHint").GetBoolean());
+                    Assert.IsTrue(patchAnnotations.GetProperty("idempotentHint").GetBoolean());
+                    Assert.IsFalse(patchAnnotations.GetProperty("openWorldHint").GetBoolean());
+                    Assert.AreEqual(2097152, properties.GetProperty("patch").GetProperty("maxLength").GetInt32());
+                    CollectionAssert.AreEquivalent(expectedDataFields, data.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
+                    break;
                 case "list_projects":
                     AssertStringEnumSchema<ProjectStatus>(data.GetProperty("properties").GetProperty("projects").GetProperty("items").GetProperty("properties").GetProperty("status"));
                     break;
@@ -524,8 +571,9 @@ public sealed class ServerHostTests : ServerHostTestBase
                 "read_memory" => new[] { "context_id", "path" },
                 "list_memories" => new[] { "context_id" },
                 "search_memories" => new[] { "context_id", "query" },
-                "update_memory" => new[] { "context_id", "expected_project_id", "path", "content", "expected_content_hash" },
-                "delete_memory" => new[] { "context_id", "expected_project_id", "path", "expected_content_hash" },
+                "update_memory" => new[] { "context_id", "expected_project_id", "expected_content_hash", "path", "content" },
+                "patch_memory" => new[] { "context_id", "expected_project_id", "expected_content_hash", "path", "patch" },
+                "delete_memory" => new[] { "context_id", "expected_project_id", "expected_content_hash", "path" },
                 "delete_project" => new[] { "project_id" },
                 _ => null
             };
@@ -534,13 +582,13 @@ public sealed class ServerHostTests : ServerHostTestBase
                 CollectionAssert.AreEquivalent(required, input.GetProperty("required").EnumerateArray().Select(field => field.GetString()).ToArray());
             }
 
-            if (tool.GetProperty("name").GetString() is "list_memories" or "search_memories" or "read_memory" or "create_memory" or "update_memory" or "delete_memory")
+            if (tool.GetProperty("name").GetString() is "list_memories" or "search_memories" or "read_memory" or "create_memory" or "update_memory" or "patch_memory" or "delete_memory")
             {
                 Assert.IsTrue(data.GetProperty("required").EnumerateArray().Any(field => field.GetString() == "project_id"));
                 Assert.AreEqual("uuid", data.GetProperty("properties").GetProperty("project_id").GetProperty("format").GetString());
             }
 
-            if (tool.GetProperty("name").GetString() is "create_memory" or "update_memory" or "delete_memory")
+            if (tool.GetProperty("name").GetString() is "create_memory" or "update_memory" or "patch_memory" or "delete_memory")
             {
                 Assert.AreEqual("uuid", properties.GetProperty("expected_project_id").GetProperty("format").GetString());
                 Assert.IsTrue(description.Contains("PROJECT_MISMATCH", StringComparison.Ordinal));

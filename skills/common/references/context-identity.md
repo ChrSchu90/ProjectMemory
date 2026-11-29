@@ -15,7 +15,7 @@ A registered binding maps one exact context key to one server-issued internal pr
 ## Explicit project or chat context
 
 1. Read the exact primary **Memory context ID** from the active project instructions. When the active instructions require a primary key, do not switch to Git derivation if that key is missing. For a non-repository session without such project instructions, use a `chat:` key only when deliberately and unambiguously assigned to the task by the user or active configuration.
-2. Use it for `list_memories`, `search_memories`, `read_memory`, `create_memory`, `update_memory`, and `delete_memory` throughout that task.
+2. Use it for `list_memories`, `search_memories`, `read_memory`, `create_memory`, `update_memory`, `patch_memory`, and `delete_memory` throughout that task.
 3. Normally use a pre-registered, bound `chat:` identity. An explicitly selected and bound `git:` identity is also allowed when the active instructions deliberately designate that exact key.
 4. Do **not** derive a chat context from a visible project title, subject of conversation, saved assistant preference, document title, attached repository, or a Git identity merely listed as an associated repository.
 5. If the identity is missing, still a template placeholder, invalid, ambiguous, or unbound, stop affected **scoped memory operations**. Continue the user's main task without memory if feasible and explain that the binding must be set up by an authorized operator.
