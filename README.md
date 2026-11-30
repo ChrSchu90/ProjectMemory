@@ -106,7 +106,6 @@ The web interface gives you direct access to the same projects and notes used by
 
 <img height="500" src="https://github.com/user-attachments/assets/c7a86d36-46a2-483c-8a04-25abdd20c3e7" />
 
-
 ### 🎛️ Enable web administration
 
 For Docker Compose, set the following values in `examples/.env` and uncomment the web port mapping in `examples/compose.yml`:
