@@ -105,7 +105,7 @@ The web interface gives you direct access to the same projects and notes used by
 - Edit Markdown with syntax highlighting, live preview, split view and light/dark themes.
 - Download a saved note as Markdown or all saved notes of an active project as a ZIP archive.
 
-<img height="500" src="https://github.com/user-attachments/assets/c7a86d36-46a2-483c-8a04-25abdd20c3e7" />
+<img height="600" alt="Webinterface" src="https://github.com/user-attachments/assets/291d6088-3959-4d7f-abf5-86b60b73079f" />
 
 ### 🎛️ Enable web administration
 
