@@ -3,20 +3,27 @@ namespace ProjectMemory.Tests.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ProjectMemory.Database;
 using ProjectMemory.Hosting;
+using ProjectMemory.MemoryFiles;
+using ProjectMemory.Project;
+using ProjectMemory.Routing;
 using ProjectMemory.Tests.Hosting;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 /// <summary>
@@ -47,7 +54,7 @@ public sealed class WebHttpSecurityTests : ServerHostTestBase
     #region Tests
 
     /// <summary>
-    /// Verifies that actual socket ports isolate MCP and administration, native forms require valid antiforgery tokens and logout revokes the old cookie.
+    /// Verifies that actual socket ports isolate MCP and administration, native forms require valid antiforgery tokens, downloads enforce the same boundary and logout revokes the old cookie.
     /// </summary>
     /// <returns>A task completing after the full HTTP login and logout sequence on the isolated host.</returns>
     [TestMethod]
@@ -91,7 +98,8 @@ public sealed class WebHttpSecurityTests : ServerHostTestBase
                 await VerifyStatusAsync(mcp, "/", HttpStatusCode.NotFound);
                 await VerifyStatusAsync(mcp, "/login", HttpStatusCode.NotFound);
                 await VerifyStatusAsync(mcp, "/note-editor.js", HttpStatusCode.NotFound);
-                await SignOutAndVerifyRevocationAsync(web, oldCookie);
+                var downloadPath = await VerifyDownloadsAsync(web, mcp, app.Services, root);
+                await SignOutAndVerifyRevocationAsync(web, oldCookie, downloadPath);
             }
             finally
             {
@@ -132,6 +140,9 @@ public sealed class WebHttpSecurityTests : ServerHostTestBase
         Assert.AreEqual(HttpStatusCode.Redirect, anonymous.StatusCode);
         Assert.AreEqual("/login", anonymous.Headers.Location?.OriginalString);
         await VerifyStatusAsync(web, "/note-editor.js", HttpStatusCode.Unauthorized);
+        var download = $"/downloads/projects/{Guid.NewGuid():D}";
+        await VerifyStatusAsync(web, download, HttpStatusCode.Unauthorized);
+        await VerifyStatusAsync(web, download + "/note?path=note.md", HttpStatusCode.Unauthorized);
     }
 
     private static async Task<string> SignInAndVerifyProtectionAsync(HttpClient web, CookieContainer cookies)
@@ -160,7 +171,7 @@ public sealed class WebHttpSecurityTests : ServerHostTestBase
         return cookie.Value;
     }
 
-    private static async Task SignOutAndVerifyRevocationAsync(HttpClient web, string oldCookie)
+    private static async Task SignOutAndVerifyRevocationAsync(HttpClient web, string oldCookie, string downloadPath)
     {
         using var workspace = await web.GetAsync("/");
         Assert.AreEqual(HttpStatusCode.OK, workspace.StatusCode);
@@ -187,6 +198,113 @@ public sealed class WebHttpSecurityTests : ServerHostTestBase
         Assert.AreEqual(HttpStatusCode.Redirect, revoked.StatusCode);
         Assert.AreEqual("/login", revoked.Headers.Location?.OriginalString);
         await VerifyStatusAsync(replay, "/note-editor.js", HttpStatusCode.Unauthorized);
+        await VerifyStatusAsync(replay, downloadPath, HttpStatusCode.Unauthorized);
+        await VerifyStatusAsync(replay, downloadPath + "/note?path=Overview.md", HttpStatusCode.Unauthorized);
+    }
+
+    private static async Task<string> VerifyDownloadsAsync(HttpClient web, HttpClient mcp, IServiceProvider services, string root)
+    {
+        var projects = services.GetRequiredService<ProjectManager>();
+        var memories = services.GetRequiredService<MemoryFileStore>();
+        var primary = await projects.CreateProjectAsync("local:download-first", "Download example");
+        var other = await projects.CreateProjectAsync("local:download-other", "Other / project");
+        Assert.IsTrue(primary.Ok);
+        Assert.IsTrue(other.Ok);
+        var id = primary.Data!.ProjectId;
+        var otherId = other.Data!.ProjectId;
+        var token = CancellationToken.None;
+        const string nested = "Folder/Résumé.md";
+        const string original = "\uFEFF# Résumé\r\nSecond line\rThird line\nNo final newline";
+        var bytes = Encoding.UTF8.GetBytes(original);
+        memories.Write(id, nested, original, null, token);
+        memories.Write(id, "Overview.md", "Overview\n", null, token);
+        File.WriteAllText(Path.Combine(root, "projects", id.ToString("D"), "ignored.txt"), "not a note");
+
+        var download = $"/downloads/projects/{id:D}";
+        var note = download + "/note?path=" + Uri.EscapeDataString(nested);
+        var otherDownload = $"/downloads/projects/{otherId:D}";
+        // A registered project without a materialized note directory still has a valid empty ZIP.
+        using (var response = await web.GetAsync(otherDownload))
+        {
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            Assert.AreEqual($"project-{otherId:D}.zip", response.Content.Headers.ContentDisposition?.FileNameStar);
+            using var archive = new ZipArchive(new MemoryStream(await response.Content.ReadAsByteArrayAsync()), ZipArchiveMode.Read);
+            Assert.HasCount(0, archive.Entries);
+        }
+
+        memories.Write(otherId, "Other.md", "Private to the other project", null, token);
+
+        using (var response = await web.GetAsync(note))
+        {
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            Assert.AreEqual("text/markdown", response.Content.Headers.ContentType?.MediaType);
+            Assert.AreEqual("attachment", response.Content.Headers.ContentDisposition?.DispositionType);
+            Assert.AreEqual("Résumé.md", response.Content.Headers.ContentDisposition?.FileNameStar);
+            Assert.IsTrue(response.Headers.CacheControl?.NoStore);
+            CollectionAssert.AreEqual(bytes, await response.Content.ReadAsByteArrayAsync());
+        }
+
+        using (var response = await web.GetAsync(download))
+        {
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            Assert.AreEqual("application/zip", response.Content.Headers.ContentType?.MediaType);
+            Assert.AreEqual("attachment", response.Content.Headers.ContentDisposition?.DispositionType);
+            Assert.AreEqual("Download example.zip", response.Content.Headers.ContentDisposition?.FileNameStar);
+            Assert.IsTrue(response.Headers.CacheControl?.NoStore);
+            using var archive = new ZipArchive(new MemoryStream(await response.Content.ReadAsByteArrayAsync()), ZipArchiveMode.Read);
+            CollectionAssert.AreEquivalent(new[] { nested, "Overview.md" }, archive.Entries.Select(entry => entry.FullName).ToArray());
+            using var entry = archive.GetEntry(nested)!.Open();
+            using var content = new MemoryStream();
+            await entry.CopyToAsync(content);
+            CollectionAssert.AreEqual(bytes, content.ToArray());
+            using var overview = new StreamReader(archive.GetEntry("Overview.md")!.Open());
+            Assert.AreEqual("Overview\n", await overview.ReadToEndAsync());
+        }
+
+        await VerifyStatusAsync(web, download + "/note?path=Other.md", HttpStatusCode.NotFound);
+        await VerifyStatusAsync(web, download + "/note?path=..%2FOther.md", HttpStatusCode.BadRequest);
+        await VerifyStatusAsync(web, download + "/note?path=ignored.txt", HttpStatusCode.BadRequest);
+        await VerifyStatusAsync(mcp, download, HttpStatusCode.NotFound);
+        await VerifyStatusAsync(mcp, note, HttpStatusCode.NotFound);
+        await VerifyStatusAsync(web, $"/downloads/projects/{Guid.NewGuid():D}", HttpStatusCode.NotFound);
+        using (var crossOrigin = new HttpRequestMessage(HttpMethod.Get, download))
+        {
+            crossOrigin.Headers.Add("Origin", "http://other.example.test");
+            using var rejected = await web.SendAsync(crossOrigin);
+            Assert.AreEqual(HttpStatusCode.Forbidden, rejected.StatusCode);
+        }
+
+        // A damaged managed note must fail the export instead of being silently omitted.
+        var damaged = Path.Combine(root, "projects", id.ToString("D"), "Damaged.md");
+        File.WriteAllBytes(damaged, [0xff]);
+        await VerifyStatusAsync(web, download + "/note?path=Damaged.md", HttpStatusCode.BadRequest);
+        await VerifyStatusAsync(web, download, HttpStatusCode.BadRequest);
+        File.Delete(damaged);
+        await VerifyStatusAsync(web, download, HttpStatusCode.OK);
+
+        Assert.IsTrue((await projects.SetStatusByIdAsync(id, ProjectStatus.Archived, token, () => { })).Ok);
+        await VerifyStatusAsync(web, download, HttpStatusCode.Conflict);
+        await VerifyStatusAsync(web, note, HttpStatusCode.Conflict);
+        Assert.IsTrue((await projects.SetStatusByIdAsync(id, ProjectStatus.Active, token, () => { })).Ok);
+        await VerifyStatusAsync(web, note, HttpStatusCode.OK);
+        // Bound total uncompressed bytes even when highly compressible Markdown would make a tiny ZIP.
+        var large = new string('x', MemoryFileStore.MaximumBytes);
+        for (var index = 0; index < 64; index++)
+        {
+            memories.Write(otherId, $"Large-{index:D2}.md", large, null, token);
+        }
+
+        await VerifyStatusAsync(web, otherDownload, HttpStatusCode.RequestEntityTooLarge);
+        // A failed archive must release its export admission for another valid project.
+        await VerifyStatusAsync(web, download, HttpStatusCode.OK);
+        await using (var database = await services.GetRequiredService<IDbContextFactory<ProjectMemoryDbContext>>().CreateDbContextAsync())
+        {
+            await database.RoutingProjects.Where(row => row.MemoryProjectId == id).ExecuteUpdateAsync(update => update.SetProperty(row => row.DeletionPending, true));
+        }
+
+        await VerifyStatusAsync(web, download, HttpStatusCode.Conflict);
+        await VerifyStatusAsync(web, note, HttpStatusCode.Conflict);
+        return otherDownload;
     }
 
     private static async Task VerifyStatusAsync(HttpClient client, string path, HttpStatusCode expected)

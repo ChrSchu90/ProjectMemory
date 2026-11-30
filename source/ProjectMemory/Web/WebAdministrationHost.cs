@@ -102,6 +102,7 @@ internal static class WebAdministrationHost
         services.AddCascadingAuthenticationState();
         services.AddScoped<AuthenticationStateProvider, AdminAuthenticationStateProvider>();
         services.AddScoped<WebAdminService>();
+        services.AddSingleton<WebDownloadEndpoints>();
         services.AddMudServices();
     }
 
@@ -164,6 +165,7 @@ internal static class WebAdministrationHost
         app.UseAuthorization();
         app.UseAntiforgery();
         AdminLoginEndpoints.Map(app);
+        WebDownloadEndpoints.Map(app);
         app.MapStaticAssets();
         app.MapRazorComponents<App>().AddInteractiveServerRenderMode(settings => settings.DisableWebSocketCompression = true).RequireAuthorization();
     }

@@ -103,6 +103,7 @@ The web interface gives you direct access to the same projects and notes used by
 - Browse, create, edit, rename, move and delete Markdown notes.
 - Filter note paths, search saved notes across a project and jump to matching lines.
 - Edit Markdown with syntax highlighting, live preview, split view and light/dark themes.
+- Download a saved note as Markdown or all saved notes of an active project as a ZIP archive.
 
 <img height="500" src="https://github.com/user-attachments/assets/c7a86d36-46a2-483c-8a04-25abdd20c3e7" />
 
@@ -122,6 +123,8 @@ Open `http://127.0.0.1:8080` and sign in. The MCP and web ports remain separate,
 ### 📝Working with notes
 
 Changes are saved explicitly; the live preview does not save your edits. If a note has changed elsewhere, a conflicting save is refused and your draft is retained for reconciliation. Refreshing the project list also updates the selected project's status. Copy any retained draft before reloading or leaving the page. Modified notes saved through the web editor use LF line endings.
+
+Downloads contain saved notes only, not unsaved editor changes. Project ZIP exports preserve relative note paths (up to 64 MiB of Markdown content and the existing note-tree scan limits). Only one project export runs at a time. Exports do not include context bindings or the registry and are not a replacement for a data-directory backup.
 
 External HTTPS images in the Markdown preview are disabled by default. Enable **Load external images** for the current note only if you trust the image hosts; they receive requests from your browser. The editor and preview work without a CDN or JavaScript build toolchain.
 

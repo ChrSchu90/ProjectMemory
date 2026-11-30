@@ -41,6 +41,7 @@
                     {
                         <MudButton Size="Size.Small" Disabled="@(_busy || _selected.DeletionPending)" OnClick="() => ShowProjectDialog(ProjectAction.Reactivate)">Reactivate</MudButton>
                     }
+                    <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Download" Disabled="@(!CanManageNotes())" Href="@($"/downloads/projects/{_selected.MemoryProjectId:D}")" Target="_blank" rel="noopener" title="Download all saved notes as ZIP">Download project</MudButton>
                     <MudButton Size="Size.Small" Color="Color.Error" Disabled="@(_busy || _selected.DeletionPending)" OnClick="() => ShowProjectDialog(ProjectAction.Delete)">Delete</MudButton>
                 </MudStack>
                 <MudDivider />
@@ -293,6 +294,7 @@
                     <MudMenuItem Icon="@Icons.Material.Filled.Edit" Disabled="@(!CanMutateLoadedNote())" OnClick="() => ShowNoteDialog(NoteAction.Rename)">Rename</MudMenuItem>
                     <MudMenuItem Icon="@Icons.Material.Filled.DriveFileMove" Disabled="@(!CanMutateLoadedNote())" OnClick="() => ShowNoteDialog(NoteAction.Move)">Move</MudMenuItem>
                     <MudMenuItem Icon="@Icons.Material.Filled.Refresh" OnClick="ReloadNoteAsync">Reload</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Filled.Download" Disabled="@(!CanMutateLoadedNote())" Href="@(CanMutateLoadedNote() ? $"/downloads/projects/{_selected!.MemoryProjectId:D}/note?path={Uri.EscapeDataString(_loadedPath!)}" : null)" Target="_blank" rel="noopener" title="Download the saved Markdown file">Download</MudMenuItem>
                     <MudMenuItem Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error" Disabled="@(!CanMutateLoadedNote())" OnClick="() => ShowNoteDialog(NoteAction.Delete)">Delete</MudMenuItem>
                 </MudMenu>
                 <MudIconButton Icon="@Icons.Material.Filled.Save" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanMutateLoadedNote())" OnClick="SaveAsync" title="Save note" aria-label="Save note" />

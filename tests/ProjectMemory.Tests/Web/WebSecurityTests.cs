@@ -192,6 +192,8 @@ public sealed class WebSecurityTests
     [DataRow("GET", "/_content/MudBlazor/MudBlazor.min.js", false)]
     [DataRow("GET", "/_framework/blazor.web.js", false)]
     [DataRow("GET", "/note-editor.js", false)]
+    [DataRow("GET", "/downloads/projects/00000000-0000-0000-0000-000000000001", false)]
+    [DataRow("GET", "/downloads/projects/00000000-0000-0000-0000-000000000001/note", false)]
     [DataRow("GET", "/_content/BlazorMonaco/jsInterop.js", false)]
     [DataRow("GET", "/_content/BlazorMonaco/lib/monaco-editor/min/vs/loader.js", false)]
     [DataRow("GET", "/_content/BlazorMonaco/lib/monaco-editor/min/vs/editor/editor.main.js", false)]
