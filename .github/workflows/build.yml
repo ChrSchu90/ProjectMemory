@@ -82,6 +82,9 @@ jobs:
 
     - name: .NET Test
       run: dotnet test --solution ${{ env.NET_SOLUTION }} --verbosity normal --no-restore --no-build --configuration Release
+
+    - name: JavaScript Test
+      run: node --test tests/JavaScript/note-editor.test.mjs
     
     - name: .NET Publish
       shell: bash
