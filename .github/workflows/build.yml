@@ -63,6 +63,12 @@ jobs:
         sudo dpkg -i /tmp/ripgrep.deb
         rg --version
 
+    - name: Node.js Setup
+      uses: actions/setup-node@v7
+      with:
+        node-version: '26'
+        package-manager-cache: false
+
     - name: Get Version from Tag
       uses: ChrSchu90/GitTagSemanticVersion@v1.1
       if: startsWith(github.event.ref, 'refs/tags/v')
