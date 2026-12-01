@@ -2,7 +2,7 @@ services:
   project-memory:
     image: ghcr.io/chrschu90/project-memory:1
     restart: unless-stopped
-    # user: "1000:1000" # Optional: choose a UID/GID with access to /data.
+    user: "1000:1000" # Optional: choose a UID/GID with access to /data mount.
     environment:
       TZ: ${TZ:-UTC}
       ProjectMemory__LogLevel: ${PROJECT_MEMORY_LOG_LEVEL:-Warning}
@@ -11,10 +11,9 @@ services:
       ProjectMemory__AdminPassword: "${PROJECT_MEMORY_ADMIN_PASSWORD:-}"
     volumes:
       - project-memory-data:/data
-    # Local access by default. Adapt port/network exposure to your deployment.
-    ports:
-      - "8000:8000" # Optional: publish the MCP API for local network access.
-      #- "8080:8080" # Optional: publish the enabled web listener for local access.
+    #ports:
+    #  - "8000:8000" # Optional: publish the MCP API for local network access.
+    #  - "8080:8080" # Optional: publish the web interface port for local network access.
 
   # Optional: Openai secure MCP tunnel (recommended over direct access)
   openai-tunnel:
