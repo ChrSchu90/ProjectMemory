@@ -62,10 +62,14 @@ COPY --from=build /app/publish/ ./
 ENV \
     DOTNET_RUNNING_IN_CONTAINER=true \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=true \
-    ProjectMemory__DataDirectory=/data
+    ProjectMemory__DataDirectory=/data \
+    ProjectMemory__McpUrl=http://0.0.0.0:8000 \
+    ProjectMemory__WebInterfaceUrl=http://0.0.0.0:8080
 
 HEALTHCHECK --interval=30s --timeout=35s --start-period=30s --retries=3 \
-   CMD curl --fail --silent --show-error --max-time 30 http://127.0.0.1:8000/health/ready > /dev/null || exit 1
+    CMD url="${ProjectMemory__McpUrl%/}"; \
+        curl --fail --silent --show-error --noproxy '*' --max-time 30 \
+        "http://127.0.0.1:${url##*:}/health/ready" > /dev/null
 
 EXPOSE 8000
 VOLUME ["/data"]

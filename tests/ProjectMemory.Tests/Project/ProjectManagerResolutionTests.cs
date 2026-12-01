@@ -256,6 +256,12 @@ public sealed class ProjectManagerResolutionTests
         public Task<ProjectRoute?> FindRouteAsync(ContextId contextId, CancellationToken cancellationToken = default) => findRoute(contextId, cancellationToken);
 
         /// <inheritdoc />
+        public Task<ProjectAdministrationState?> FindAdministrationStateAsync(Guid projectId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<ProjectAdministrationState>> ListAdministrationStatesAsync(int offset, int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        /// <inheritdoc />
         public Task<ProjectRouting?> FindByMemoryProjectIdAsync(Guid memoryProjectId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         /// <inheritdoc />

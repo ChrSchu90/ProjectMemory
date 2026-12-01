@@ -1,0 +1,29 @@
+<div class="pm-project-picker">
+    @* The label is derived from the committed selection, even when navigation is cancelled or the selected project is on another page. *@
+    <MudMenu Dense="true" MaxHeight="360" Disabled="@Disabled" Class="pm-project-menu">
+        <ActivatorContent Context="menu">
+            <MudButton Class="pm-project-activator" Size="Size.Medium" Variant="Variant.Outlined" Color="Color.Primary" FullWidth="true" StartIcon="@Icons.Material.Filled.Folder" EndIcon="@Icons.Material.Filled.ArrowDropDown" Disabled="@Disabled" OnClick="@menu.ToggleAsync" title="@(Selected?.MemoryProjectName ?? "Select a project")" aria-label="Select a project">
+                <span class="pm-project-name">@(Selected?.MemoryProjectName ?? "Select a project")</span>
+            </MudButton>
+        </ActivatorContent>
+        <ChildContent>
+            @if (Projects.Count == 0)
+            {
+                <MudMenuItem Disabled="true">No projects on this page</MudMenuItem>
+            }
+            @foreach (var project in Projects)
+            {
+                <MudMenuItem @key="project.MemoryProjectId" Icon="@(project.MemoryProjectId == Selected?.MemoryProjectId ? Icons.Material.Filled.Check : Icons.Material.Filled.Folder)" Disabled="@Disabled" OnClick="() => OnSelect.InvokeAsync(project)">
+                    <span class="pm-project-option">@project.MemoryProjectName</span>
+                    <MudText Typo="Typo.caption">@(project.DeletionPending ? "Deletion pending" : project.Status.ToString())</MudText>
+                </MudMenuItem>
+            }
+        </ChildContent>
+    </MudMenu>
+    @if (Offset > 0 || Projects.Count >= WebAdminService.ProjectPageSize)
+    {
+        <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" Disabled="@(Disabled || Offset == 0)" OnClick="() => OnPrevious.InvokeAsync()" title="Previous project page" aria-label="Previous project page" />
+        <MudText Typo="Typo.caption" Class="pm-project-page">Page @(Offset / WebAdminService.ProjectPageSize + 1)</MudText>
+        <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" Disabled="@(Disabled || Projects.Count < WebAdminService.ProjectPageSize)" OnClick="() => OnNext.InvokeAsync()" title="Next project page" aria-label="Next project page" />
+    }
+</div>

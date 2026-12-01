@@ -376,42 +376,34 @@ public sealed class ServerHostTests : ServerHostTestBase
     }
 
     /// <summary>
-    /// Verifies that port 8000 defaults to local loopback or container interfaces unless a listener is explicitly configured.
+    /// Verifies that the application-owned MCP URL takes precedence over legacy ASP.NET Core settings.
     /// </summary>
     /// <param name="container">The container marker supplied by the runtime environment.</param>
-    /// <param name="key">An optional explicit listener setting.</param>
-    /// <param name="value">The explicit listener value.</param>
-    /// <param name="expectedUrls">The expected URLs after host composition.</param>
-    /// <returns>A task that completes when the test has verified that port 8000 defaults to local loopback or container interfaces unless a listener is explicitly configured.</returns>
+    /// <param name="mcpUrl">The optional application-owned MCP URL.</param>
+    /// <param name="expectedUrls">The expected listener addresses after host composition.</param>
+    /// <returns>A task that completes after verifying the configured listener addresses.</returns>
     [TestMethod]
-    [DataRow(null, null, null, "http://127.0.0.1:8000")]
-    [DataRow("false", null, null, "http://127.0.0.1:8000")]
-    [DataRow("true", null, null, "http://0.0.0.0:8000")]
-    [DataRow("1", null, null, "http://0.0.0.0:8000")]
-    [DataRow("true", "urls", "http://127.0.0.1:9000", "http://127.0.0.1:9000")]
-    [DataRow(null, "http_ports", "9000", null)]
-    [DataRow("true", "http_ports", "9000", null)]
-    [DataRow(null, "https_ports", "9443", null)]
-    [DataRow("true", "Kestrel:Endpoints:Private:Url", "http://127.0.0.1:9000", null)]
-    public async Task ListenerDefaultsRespectExplicitConfiguration(string? container, string? key, string? value, string? expectedUrls)
+    [DataRow(null, null, "http://127.0.0.1:8000")]
+    [DataRow("true", null, "http://127.0.0.1:8000")]
+    [DataRow("false", "http://0.0.0.0:9000", "http://0.0.0.0:9000")]
+    [DataRow("true", "http://[::1]:9000/", "http://[::1]:9000")]
+    public async Task ListenerConfigurationOverridesLegacySettings(string? container, string? mcpUrl, string expectedUrls)
     {
         var root = Fixture.CreateRoot();
         try
         {
             var builder = Fixture.CreateBuilder(root);
-            builder.Configuration["urls"] = null;
+            builder.Configuration["urls"] = "https://localhost:9999;http://localhost:9998";
+            builder.Configuration["http_ports"] = "9997";
+            builder.Configuration["https_ports"] = "9996";
             builder.Configuration["DOTNET_RUNNING_IN_CONTAINER"] = container;
-            if (key is not null)
+            if (mcpUrl is not null)
             {
-                builder.Configuration[key] = value;
+                builder.Configuration["ProjectMemory:McpUrl"] = mcpUrl;
             }
 
             await using var app = await ServerHost.CreateAsync(builder);
             Assert.AreEqual(expectedUrls, builder.Configuration["urls"]);
-            if (key is not null)
-            {
-                Assert.AreEqual(value, builder.Configuration[key]);
-            }
         }
         finally
         {

@@ -48,6 +48,26 @@ public sealed class ProjectMemoryOptions
     /// </summary>
     public string? BearerToken { get; init; }
 
+    /// <summary>
+    /// Gets the HTTP base URL of the MCP listener.
+    /// </summary>
+    public string McpUrl { get; init; } = "http://127.0.0.1:8000";
+
+    /// <summary>
+    /// Gets whether the private administration interface is enabled.
+    /// </summary>
+    public bool EnableWebInterface { get; init; }
+
+    /// <summary>
+    /// Gets the HTTP base URL of the separate administration listener.
+    /// </summary>
+    public string WebInterfaceUrl { get; init; } = "http://127.0.0.1:8080";
+
+    /// <summary>
+    /// Gets the server-only administration password.
+    /// </summary>
+    public string? AdminPassword { get; init; }
+
     #endregion
 
     #region Public Methods

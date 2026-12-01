@@ -1,0 +1,19 @@
+<MudButton FullWidth="true" Class="justify-start" Disabled="@Disabled" OnClick="() => OnOpen.InvokeAsync()" title="Open matching line" aria-label="@($"Open line {Line}")">
+    <span class="pm-search-hit">
+        <span class="mud-typography mud-typography-caption">Line @Line</span>
+        <span class="pm-search-excerpt">@foreach (var part in Parts)
+            {
+                if (part.IsMatch)
+                {
+                    <mark>@part.Text</mark>
+                }
+                else
+                {
+                    <text>@part.Text</text>
+                }
+            }@if (Truncated)
+            {
+                <span class="mud-typography mud-typography-caption"> (excerpt)</span>
+            }</span>
+    </span>
+</MudButton>

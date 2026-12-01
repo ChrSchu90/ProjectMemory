@@ -279,6 +279,26 @@ internal sealed class EfProjectRegistry : IProjectRegistry
         return new(new ProjectRouting(project.MemoryProjectId, project.MemoryProjectName, project.Status), changed);
     }
 
+    /// <inheritdoc />
+    public async Task<ProjectAdministrationState?> FindAdministrationStateAsync(Guid projectId, CancellationToken cancellationToken = default)
+    {
+        await using var context = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await context.RoutingProjects.AsNoTracking().Where(project => project.MemoryProjectId == projectId)
+            .Select(project => new ProjectAdministrationState(project.MemoryProjectId, project.MemoryProjectName, project.Status, project.DeletionPending))
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ProjectAdministrationState>> ListAdministrationStatesAsync(int offset, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        await using var context = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await context.RoutingProjects.AsNoTracking().OrderBy(project => project.MemoryProjectName).ThenBy(project => project.MemoryProjectId)
+            .Skip(offset).Take(limit).Select(project => new ProjectAdministrationState(project.MemoryProjectId, project.MemoryProjectName, project.Status, project.DeletionPending))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     #endregion
 
     #region Private Methods

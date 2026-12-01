@@ -76,28 +76,27 @@ internal sealed class RipgrepSearchService : IDisposable
     /// <param name="request">Typed search options.</param>
     /// <param name="token">Caller cancellation.</param>
     /// <returns>Versioned search result or routing failure.</returns>
-    internal async Task<AdministrationResponse<MemorySearchResult>> RunAsync(string context, SearchRequest request, CancellationToken token)
+    internal Task<AdministrationResponse<MemorySearchResult>> RunAsync(string context, SearchRequest request, CancellationToken token)
     {
-        request.Validate();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(_timeout);
-        try
+        return RunAdmittedAsync(request, deadline => _manager.RunOperationAsync(context, id => SearchAsync(_store, id, request, deadline, _executable), deadline), token);
+    }
+
+    /// <summary>
+    /// Executes an authenticated UUID search with the same admission budget and deadline as MCP.
+    /// </summary>
+    /// <param name="id">The immutable selected project UUID.</param>
+    /// <param name="request">Typed search options.</param>
+    /// <param name="authorize">Caller-owned session revalidation before access and disclosure.</param>
+    /// <param name="token">Caller cancellation.</param>
+    /// <returns>The bounded search result or lifecycle failure.</returns>
+    internal Task<AdministrationResponse<MemorySearchResult>> RunByIdAsync(Guid id, SearchRequest request, Action authorize, CancellationToken token)
+    {
+        return RunAdmittedAsync(request, deadline => _manager.RunOperationByIdAsync(id, ProjectAccess.Read, async projectId =>
         {
-            await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
-            try
-            {
-                return await _manager.RunOperationAsync(context,
-                    id => SearchAsync(_store, id, request, deadline.Token, _executable), deadline.Token).ConfigureAwait(false);
-            }
-            finally
-            {
-                _slots.Release();
-            }
-        }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        {
-            throw new MemoryFileException(ErrorCode.SearchTimeout, new(ErrorReason.Deadline, (long)_timeout.TotalMilliseconds, ErrorUnit.Milliseconds));
-        }
+            var result = await SearchAsync(_store, projectId, request, deadline, _executable).ConfigureAwait(false);
+            authorize();
+            return result;
+        }, deadline, authorize), token);
     }
 
     /// <summary>
@@ -263,6 +262,29 @@ internal sealed class RipgrepSearchService : IDisposable
     #endregion
 
     #region Private Methods
+
+    private async Task<AdministrationResponse<MemorySearchResult>> RunAdmittedAsync(SearchRequest request, Func<CancellationToken, Task<AdministrationResponse<MemorySearchResult>>> operation, CancellationToken token)
+    {
+        request.Validate();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(_timeout);
+        try
+        {
+            await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
+            try
+            {
+                return await operation(deadline.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _slots.Release();
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new MemoryFileException(ErrorCode.SearchTimeout, new(ErrorReason.Deadline, (long)_timeout.TotalMilliseconds, ErrorUnit.Milliseconds));
+        }
+    }
 
     private static List<string> MatchArguments(SearchRequest request)
     {

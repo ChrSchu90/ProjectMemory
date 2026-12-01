@@ -1,11 +1,12 @@
 namespace ProjectMemory.Project;
 
+using ProjectMemory.Routing;
+using ProjectMemory.Tools;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using ProjectMemory.Routing;
-using ProjectMemory.Tools;
 
 /// <summary>
 /// Owns context-scoped project administration and fail-closed routing without implicit binding or project fallback.
@@ -193,6 +194,125 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
         return Guid.TryParseExact(value, "D", out id) && value.Length == 36 && id != Guid.Empty;
     }
 
+    /// <summary>
+    /// Lists projects for an already authenticated administrative caller.
+    /// </summary>
+    /// <param name="offset">Inventory offset.</param>
+    /// <param name="limit">Inventory page size.</param>
+    /// <param name="token">Cancellation during lookup.</param>
+    /// <returns>The requested inventory snapshots.</returns>
+    internal Task<IReadOnlyList<ProjectAdministrationState>> ListByIdAsync(int offset, int limit, CancellationToken token)
+    {
+        return registry.ListAdministrationStatesAsync(offset, limit, token);
+    }
+
+    /// <summary>
+    /// Reads the inventory state of a project independently of the current page, including pending deletion.
+    /// </summary>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="token">Cancellation during lookup.</param>
+    /// <returns>The current snapshot, or null if the project no longer exists.</returns>
+    internal Task<ProjectAdministrationState?> FindByIdAsync(Guid id, CancellationToken token)
+    {
+        return registry.FindAdministrationStateAsync(id, token);
+    }
+
+    /// <summary>
+    /// Runs an explicitly selected administrative operation under the same admission as MCP.
+    /// </summary>
+    /// <typeparam name="T">Operation result type.</typeparam>
+    /// <param name="id">The immutable project selector, never an authorization credential.</param>
+    /// <param name="access">Shared or exclusive admission.</param>
+    /// <param name="requireActive">Whether archived projects must be refused.</param>
+    /// <param name="operation">The operation on the revalidated project.</param>
+    /// <param name="token">Cancellation during admission and execution.</param>
+    /// <param name="authorize">Optional caller-owned authorization revalidation at admission.</param>
+    /// <returns>The operation response or a lifecycle error.</returns>
+    internal Task<AdministrationResponse<T>> RunByIdAsync<T>(Guid id, ProjectAccess access, bool requireActive, Func<ProjectAdministrationState, Task<AdministrationResponse<T>>> operation, CancellationToken token, Action? authorize = null) where T : class
+    {
+        if (id == Guid.Empty)
+            return Task.FromResult(AdministrationResponse<T>.Failure(ErrorCode.InvalidArgument));
+        return locks.RunAsync(id, access, async () =>
+        {
+            authorize?.Invoke();
+            var project = await registry.FindAdministrationStateAsync(id, token).ConfigureAwait(false);
+            if (project is null)
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectNotFound);
+            if (project.DeletionPending)
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectBlocked);
+            if (project.Status is not ProjectStatus.Active and not ProjectStatus.Archived || requireActive && project.Status != ProjectStatus.Active)
+                return AdministrationResponse<T>.Failure(ErrorCode.ProjectArchived);
+            token.ThrowIfCancellationRequested();
+            authorize?.Invoke();
+            return await operation(project).ConfigureAwait(false);
+        }, token);
+    }
+
+    /// <summary>
+    /// Renames an explicitly selected project under exclusive admission.
+    /// </summary>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="name">The requested display name.</param>
+    /// <param name="token">Cancellation during admission and commit.</param>
+    /// <param name="authorize">Caller-owned session revalidation at admission.</param>
+    /// <returns>The resulting project snapshot or a structured error.</returns>
+    internal Task<AdministrationResponse<ProjectRouting>> RenameByIdAsync(Guid id, string? name, CancellationToken token, Action authorize)
+    {
+        if (!ValidProjectName(name))
+            return Task.FromResult(AdministrationResponse<ProjectRouting>.Failure(ErrorCode.InvalidArgument));
+
+        return ChangeProjectByIdAsync(id, projectId => registry.SetProjectNameAsync(projectId, name!, token), token, authorize);
+    }
+
+    /// <summary>
+    /// Archives or reactivates an explicitly selected project under exclusive admission.
+    /// </summary>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="status">The requested lifecycle status.</param>
+    /// <param name="token">Cancellation during admission and commit.</param>
+    /// <param name="authorize">Caller-owned session revalidation at admission.</param>
+    /// <returns>The resulting project snapshot or a structured error.</returns>
+    internal Task<AdministrationResponse<ProjectRouting>> SetStatusByIdAsync(Guid id, ProjectStatus status, CancellationToken token, Action authorize)
+    {
+        if (status is not ProjectStatus.Active and not ProjectStatus.Archived)
+            return Task.FromResult(AdministrationResponse<ProjectRouting>.Failure(ErrorCode.InvalidArgument));
+
+        return ChangeProjectByIdAsync(id, projectId => registry.SetProjectStatusAsync(projectId, status, token), token, authorize);
+    }
+
+    /// <summary>
+    /// Reads exact bindings for an explicitly selected project under shared admission.
+    /// </summary>
+    /// <param name="id">The immutable project UUID.</param>
+    /// <param name="token">Cancellation during admission and query.</param>
+    /// <param name="authorize">Optional caller-owned authorization revalidation at admission.</param>
+    /// <returns>The binding snapshots or a lifecycle error.</returns>
+    internal Task<AdministrationResponse<ProjectBindingDetails[]>> ListBindingsByIdAsync(Guid id, CancellationToken token, Action? authorize = null)
+    {
+        return RunByIdAsync(id, ProjectAccess.Read, false, async project => AdministrationResponse<ProjectBindingDetails[]>.Success(await ReadBindingsAsync(project.MemoryProjectId, token).ConfigureAwait(false)), token, authorize);
+    }
+
+    /// <summary>
+    /// Changes an exact context binding under exclusive project admission.
+    /// </summary>
+    /// <param name="id">The expected immutable owner UUID.</param>
+    /// <param name="context">The exact binding to add or remove.</param>
+    /// <param name="remove">Whether to remove rather than add the binding.</param>
+    /// <param name="token">Cancellation during admission and commit.</param>
+    /// <param name="authorize">Optional caller-owned authorization revalidation at admission.</param>
+    /// <returns>The registry mutation snapshot or a structured error.</returns>
+    internal Task<AdministrationResponse<ContextBinding>> ChangeBindingByIdAsync(Guid id, string? context, bool remove, CancellationToken token, Action? authorize = null)
+    {
+        if (!ContextId.TryParse(context, out var contextId))
+            return Task.FromResult(AdministrationResponse<ContextBinding>.Failure(ErrorCode.InvalidContext));
+        return RunByIdAsync(id, ProjectAccess.Write, false, async project =>
+        {
+            var change = remove ? await registry.UnbindAsync(contextId, project.MemoryProjectId, token).ConfigureAwait(false)
+                : await registry.BindAsync(contextId, project.MemoryProjectId, token).ConfigureAwait(false);
+            return change.Error is { } error ? Failure<ContextBinding>(error) : AdministrationResponse<ContextBinding>.Success(change.Value!);
+        }, token, authorize);
+    }
+
     #endregion
 
     #region Private Methods
@@ -236,6 +356,15 @@ internal sealed class ProjectManager(IProjectRegistry registry, ProjectLocks loc
             var project = change.Value!;
             return AdministrationResponse<ProjectChangeResult>.Success(new ProjectChangeResult(context!, project.MemoryProjectId, project.MemoryProjectName, project.Status, bindings, change.Changed));
         }, cancellationToken);
+    }
+
+    private Task<AdministrationResponse<ProjectRouting>> ChangeProjectByIdAsync(Guid id, Func<Guid, Task<RegistryChange<ProjectRouting>>> operation, CancellationToken token, Action authorize)
+    {
+        return RunByIdAsync(id, ProjectAccess.Write, false, async project =>
+        {
+            var change = await operation(project.MemoryProjectId).ConfigureAwait(false);
+            return change.Error is { } error ? Failure<ProjectRouting>(error) : AdministrationResponse<ProjectRouting>.Success(change.Value!);
+        }, token, authorize);
     }
 
     private async Task<ProjectBindingDetails[]> ReadBindingsAsync(Guid projectId, CancellationToken cancellationToken)

@@ -3,48 +3,38 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![GHCR](https://img.shields.io/badge/GHCR-project--memory-blue?logo=github)](https://github.com/ChrSchu90/ProjectMemory/pkgs/container/project-memory) [![Build](https://github.com/ChrSchu90/ProjectMemory/actions/workflows/build.yml/badge.svg)](https://github.com/ChrSchu90/ProjectMemory/actions/workflows/build.yml)
 
 > [!IMPORTANT]
-> ProjectMemory is under active development. 
-> Automated tests cover the server and MCP workflows, but individual client integrations and deployment environments should be validated before relying on them for important data.
+> Project Memory is under active development. Validate your client integration and deployment environment before relying on it for important data.
 
 **Lightweight, self-hosted project memory for AI assistants via the Model Context Protocol (MCP).**
 
-ProjectMemory helps AI assistants retain useful context between conversations and work sessions: architectural decisions, implementation details, constraints, open questions, and lessons learned. Its main purpose is to keep that knowledge **attached to the right project**.
+Project Memory helps AI assistants retain useful context between conversations and work sessions: architectural decisions, implementation details, constraints, open questions, and lessons learned. Its main purpose is to keep that knowledge **attached to the right project**.
 
-Rather than building one large, general-purpose memory of everything an assistant has encountered, ProjectMemory keeps unrelated projects separate. This is especially useful when you work on several complex codebases, each with its own decisions, terminology, and technical assumptions.
+## 🧭 Project-first, not general-purpose memory
 
-## 🛠️ Project-first, not general-purpose memory
+A decision that makes sense for one project may be wrong for another. With Project Memory, each project has its own collection of notes. A chat, Git repository, or local workspace can be explicitly linked to a project.
 
-A decision that makes sense for one project may be wrong for another. Mixing those notes can lead to misleading answers or suggestions based on the wrong codebase.
-
-With ProjectMemory, each project has its own collection of notes. A chat, Git repository, or local workspace can be **explicitly linked** to a project. Multiple contexts can point to the same project when they belong together, while unrelated projects keep their memories separate.
-
-ProjectMemory does not guess which project a request belongs to. An unknown or unbound context is rejected instead of silently searching a default or global memory.
+Multiple contexts can share the same project when they belong together, while unrelated projects keep their memories separate. Unknown or unbound contexts are rejected instead of falling back to a general-purpose memory.
 
 ## 🎯 Simple by design
 
-- **Plain Markdown:** Memories are ordinary, human-readable `.md` files in project folders. No special note database, mandatory metadata headers, or proprietary format.
-- **Small local database:** Embedded SQLite stores project information, context bindings, and internal recovery state—not the text of individual memories. No external database server is needed.
-- **Direct text search:** [ripgrep](https://github.com/BurntSushi/ripgrep) searches the Markdown files, with simple text queries and optional advanced filters or regular expressions. There are no embeddings, vector databases, or semantic search models.
-- **Self-hosted and lightweight:** A single .NET service, suitable for a private Docker deployment. The server does not need a GPU, external AI provider, or separately hosted search service.
-- **One endpoint, multiple projects:** Trusted MCP clients can work with different projects through the same service without configuring a separate server for every project.
-- **Careful updates:** Project-level coordination, expected project UUIDs and content-hash checks help prevent unintended writes after context reassignment or concurrent file changes. Use ordinary Git unified diffs for targeted edits to an existing note; the server checks and applies them only to a private temporary copy before atomic publication.
-
-The result is a memory store you can understand, inspect, and back up without introducing a complex search or data platform.
+- **Plain Markdown:** Human-readable notes stored as ordinary `.md` files, without mandatory metadata or a proprietary format.
+- **Small local database:** SQLite stores project information and context bindings, not the contents of notes. No external database server is needed.
+- **Direct text search:** [ripgrep](https://github.com/BurntSushi/ripgrep) provides fast text search without embeddings or a vector database.
+- **Self-hosted:** A single .NET service for Docker or native Linux and Windows installations. No external AI provider or GPU is required.
+- **One MCP endpoint, multiple projects:** Trusted clients use the same service for different projects.
+- **Careful updates:** Conflict checks help prevent unintended overwrites when notes are changed concurrently.
+- **Optional web interface:** Manage projects, bindings and notes directly in your browser.
 
 ## 🏗️ How it works
 
-1. **Create a project with its first binding** using an exact context such as `chat:my-app`, `git:github.com/team/my-app`, or `local:my-app`. Context IDs are explicit and case-sensitive.
-2. **Link additional contexts** to the project through a known existing binding when needed.
-3. **Use an MCP client** to list, search, read, create, update, patch, move, or delete notes within the selected project.
-4. **Return later** from a linked chat or repository and retrieve the same project-specific context.
+1. **Create a project with its first binding**, for example `chat:my-app`, `git:github.com/team/my-app`, or `local:my-app`. Context IDs are explicit and case-sensitive.
+2. **Link additional contexts** if they should share the same project memory.
+3. **Use an MCP client** to search, read, create and maintain the project's notes.
+4. **Return later** from a linked chat or repository and retrieve the same project-specific knowledge.
 
-The same project can have several context bindings. For example, a coding assistant working in a repository and a web chat discussing its architecture can share the project's notes without mixing unrelated notes into a project-scoped search.
-
-ProjectMemory also provides context-scoped administration. `resolve_context` returns the selected project, its status and all its bindings; there is no global project or binding inventory over MCP. Existing-project mutations require the exact context and expected project UUID. At least one active binding must remain until the project is deleted. Archived projects remain administrable while ordinary memory access is blocked. There is no automatic project creation, implicit context switching, or fallback to general memory.
+Projects and bindings can be managed through MCP or the optional web interface. MCP administration is scoped to a known context; the web interface also provides an overview of all projects. Archived projects retain their notes and bindings, but ordinary note access is blocked until reactivation.
 
 ### 📁 Where the data lives
-
-The persistent data directory contains a small SQLite database and separate Markdown trees for each project. For example:
 
 ```text
 /data/
@@ -56,19 +46,19 @@ The persistent data directory contains a small SQLite database and separate Mark
             └── storage.md
 ```
 
-Notes are identified by their project-relative paths, not by database records. You can inspect the files with ordinary text tools. **Stop the service before editing or moving files directly**, so external changes do not bypass its coordination and safety checks.
+Notes can be inspected with ordinary text tools. Stop the service before making direct file changes or backing up the data.
 
 ## 🐳 Getting started
 
-ProjectMemory runs as a single Docker container. A minimal Compose example and environment template are available under [`examples/`](examples/compose.yml). The example also includes an **optional** OpenAI Secure MCP Tunnel service.
+A minimal Docker Compose example is available in [`examples/`](examples/compose.yml). Configure [`examples/.env`](examples/.env) for your environment and start the memory service:
 
 ```bash
-docker compose --env-file examples/.env -f examples/compose.yml up -d
+docker compose --env-file examples/.env -f examples/compose.yml up -d project-memory
 ```
 
-By default, the example publishes the MCP endpoint only on `http://127.0.0.1:8000/mcp` (readiness: `/health/ready`). It uses a persistent Docker volume for `/data`. Choose a suitable image tag, runtime UID/GID and network exposure for your own deployment; the example is not a production infrastructure template.
+The example also includes an OpenAI Secure MCP Tunnel service, which you can start separately after configuring its credentials. The default MCP endpoint is `http://127.0.0.1:8000/mcp`, with data stored in a persistent Docker volume. Adapt the image tag, runtime UID/GID and network exposure to your deployment.
 
-For a one-off local container without Compose:
+Alternatively, run a local container without Compose:
 
 ```bash
 docker run --rm --user 1000:1000 \
@@ -77,12 +67,89 @@ docker run --rm --user 1000:1000 \
   ghcr.io/chrschu90/project-memory:1
 ```
 
-Native Linux and Windows release archives require **ripgrep 15.2.0 or newer with PCRE2 support** and **Git 2.54.1 or newer**, discoverable as `rg` and `git` (or `rg.exe` and `git.exe`) on `PATH`. These archives do not bundle either tool. Install current stable, security-patched versions using a trusted distribution or upstream package; on Windows use Git for Windows rather than WSL. The server refuses startup if its required executable versions or ripgrep PCRE2 support are unavailable. Docker images include both dependencies. Set `ProjectMemory__DataDirectory` to an existing absolute, writable directory when running outside Docker.
+### 🖥️ Native installation
 
-Connect a compatible MCP client and explicitly create a project with its initial binding before working with its memories. Client-specific skill sources and instruction templates are available under [`skills/`](skills/README.md); source folders are not standalone installation packages. `read_memory` returns the full note by default (up to 1 MiB); optional UTF-8 byte pagination and explicit read extents let clients reconstruct complete notes from smaller responses. Use `patch_memory` for targeted single-note edits (Git unified diff, at most 2 MiB; resulting note at most 1 MiB). A targeted read with the original text and sufficient context provides the whole-file hash needed for CAS; a full-file replacement still requires the entire original content. Use `move_memory` to move or rename an existing note within its project, preserving its raw content and hash without overwriting another note. `rename_project` changes a project display name without changing its UUID, notes or bindings. Both require explicit user approval. Search, listing and patch budget failures include structured diagnostics. See the [MCP interface](skills/common/references/mcp-interface.md) for the exact contract.
+Download the appropriate archive from [GitHub Releases](https://github.com/ChrSchu90/ProjectMemory/releases). Native Linux and Windows releases require **ripgrep 15.2.0 or newer with PCRE2 support** and **Git 2.54.1 or newer** on `PATH` (Git for Windows on Windows, not WSL). Docker images include both tools.
 
-### 🛡️ Operating safely
+Set `ProjectMemory__DataDirectory` to an existing absolute, writable directory before starting the executable.
 
-ProjectMemory is designed for a **private, trusted environment**, not as a multi-user authorization system. A context ID selects a project; it is **not** an authentication credential or a per-client permission boundary. The optional `ProjectMemory__BearerToken` is disabled when empty; otherwise MCP callers must supply it (the tunnel example does not configure an upstream bearer header). Protect any remotely reachable endpoint with an effective private network or external ingress boundary, especially if no token is configured. Cloud-facing connections may use an operator-managed HTTPS gateway or tunnel. The example Compose file does not configure your firewall or external access. Connected AI clients may also send retrieved note content to their own model providers.
+### 🔧 Configuration
 
-Run only one ProjectMemory server per `/data` directory. Use a suitable non-root runtime UID/GID with access to a private, persistent volume. **Stop the service and its child processes before directly editing Markdown, backing up or restoring data**. Back up the **entire** `/data` directory as one offline dataset (SQLite and sidecars, Markdown trees, recovery/quarantine state, and any reserved patch workspaces). The `.patch-workspaces/` subtree is service-owned temporary state outside the projects; abandoned GUID workspaces are cleaned at startup after safety checks. Do not store notes or unrelated files there. Git never applies patches to project trees or their Git repositories. Restore it into an empty suitable data volume while stopped; then restart and verify projects, exact context bindings and note contents. Backups and restores are operator-managed, not MCP tools.
+| Environment variable | Default | Purpose |
+|---|---|---|
+| `ProjectMemory__DataDirectory` | `/data` in Docker; required for native runs | Persistent data directory. |
+| `ProjectMemory__McpUrl` | `http://127.0.0.1:8000` | MCP listener address. |
+| `ProjectMemory__EnableWebInterface` | `false` | Enable web administration. |
+| `ProjectMemory__WebInterfaceUrl` | `http://127.0.0.1:8080` | Separate web listener address. |
+| `ProjectMemory__AdminPassword` | unset | Required when web administration is enabled. |
+| `ProjectMemory__BearerToken` | unset | Optional shared MCP bearer token. |
+| `ProjectMemory__LogLevel` | `Warning` | Minimum log level. |
+
+Docker images bind both listeners to `0.0.0.0` by default, with the same ports. Both URLs accept one HTTP address (`localhost`, IPv4 or bracketed IPv6) with an explicit port and no path other than an optional `/`. Use different ports when the web interface is enabled. These are bind addresses; connect clients using the actual reachable server address, including **`/mcp`** for MCP. The application ignores ASP.NET Core URL/port settings and rejects competing `Kestrel:Endpoints`. Listener changes require a restart.
+
+The MCP listener also serves `/health/live` and `/health/ready`. Docker checks readiness through `127.0.0.1`; keep the MCP listener reachable there. When changing the container's MCP port, set `ProjectMemory__McpUrl` as an environment variable and update port mappings and any tunnel or proxy targets. Provide a matching healthcheck if you use a different binding or configuration source.
+
+### 🔌 Connect your AI assistant
+
+Configure a compatible MCP client with the endpoint URL and, if enabled, the bearer token. Create a project and its first context binding before using its memories.
+
+[Client skills and installation instructions](skills/README.md) are available for ChatGPT, Codex, Claude, Hermes and OpenCode. Download the matching skill archive from a release or build it from the supplied sources. The client source folders are not standalone installation packages. For tool parameters, limits and error responses, see the [MCP interface reference](skills/common/references/mcp-interface.md).
+
+## 🌐 Optional web interface
+
+The web interface gives you direct access to the same projects and notes used by your AI assistants. It runs in the same service on a separate port and is disabled by default.
+
+- Create, rename, archive, reactivate and delete projects; manage their context bindings.
+- Browse, create, edit, rename, move and delete Markdown notes.
+- Filter note paths, search saved notes across a project and jump to matching lines.
+- Edit Markdown with syntax highlighting, live preview, split view and light/dark themes.
+- Download a saved note as Markdown or all saved notes of an active project as a ZIP archive.
+
+<img height="600" alt="Webinterface" src="https://github.com/user-attachments/assets/291d6088-3959-4d7f-abf5-86b60b73079f" />
+
+### 🎛️ Enable web administration
+
+For Docker Compose, set the following values in `examples/.env` and uncomment the web port mapping in `examples/compose.yml`:
+
+```dotenv
+PROJECT_MEMORY_ENABLE_WEB_INTERFACE=true
+PROJECT_MEMORY_ADMIN_PASSWORD=<your-strong-password>
+```
+
+For native runs, use `ProjectMemory__EnableWebInterface=true` and `ProjectMemory__AdminPassword` instead. Set a strong, unique password (4–256 characters, without control characters or whitespace-only values) and keep it private.
+
+Open `http://127.0.0.1:8080` and sign in. The MCP and web ports remain separate, and web access does not require the MCP bearer token.
+
+### 📝Working with notes
+
+Changes are saved explicitly; the live preview does not save your edits. If a note has changed elsewhere, a conflicting save is refused and your draft is retained for reconciliation. Refreshing the project list also updates the selected project's status. Copy any retained draft before reloading or leaving the page. Modified notes saved through the web editor use LF line endings.
+
+Downloads contain saved notes only, not unsaved editor changes. Project ZIP exports preserve relative note paths (up to 64 MiB of Markdown content and the existing note-tree scan limits). Only one project export runs at a time. Exports do not include context bindings or the registry and are not a replacement for a data-directory backup.
+
+External HTTPS images in the Markdown preview are disabled by default. Enable **Load external images** for the current note only if you trust the image hosts; they receive requests from your browser. The editor and preview work without a CDN or JavaScript build toolchain.
+
+## 🛡️ Operating safely
+
+Project Memory is designed for **private, trusted environments**, not as a multi-user authorization system. Context IDs select projects; they are not credentials or permission boundaries. Protect both listeners from untrusted access, especially when no MCP bearer token is configured. The tunnel example does not supply an upstream bearer token. Connected AI clients may send retrieved notes to their model providers.
+
+Both listeners use HTTP internally. For remote access, use an operator-managed HTTPS reverse proxy or, for MCP, an appropriate secure tunnel. Do not send passwords, tokens or notes over untrusted HTTP connections. Do not expose the web interface through the MCP tunnel.
+
+For a web reverse proxy, preserve the external `Host` header, set `X-Forwarded-Proto` to the actual external scheme and support WebSocket upgrades. Loopback proxies are trusted by default. For another trusted proxy, configure its exact peer IP, for example `ForwardedHeaders__KnownProxies__0=172.20.0.5`. Trust only known proxies, restrict access to the internal HTTP listeners and keep real credentials out of version control.
+
+Run only one service per data directory. Use a suitable non-root runtime user and private, persistent storage. **Stop the service and its child processes before directly editing, backing up or restoring data.** Back up the entire data directory, including SQLite and its sidecars, notes and recovery state. Restore into an empty data directory and verify the projects, bindings and notes after restarting. Do not place unrelated files in service-owned temporary directories such as `.patch-workspaces/`.
+
+## 🧪 Development and tests
+
+From the repository root, with the .NET SDK and the required native tools installed:
+
+```bash
+dotnet test --solution ProjectMemory.slnx
+```
+
+The editor regression tests use Node.js 22 or newer and require no npm packages:
+
+```bash
+node --test tests/JavaScript/note-editor.test.mjs
+```
+
+Node.js is only needed for these tests, not for building or running the application. Validate browser behavior and published static assets when testing releases. Third-party license notices are available under [`source/ProjectMemory/ThirdPartyNotices/`](source/ProjectMemory/ThirdPartyNotices/) and included in published builds.

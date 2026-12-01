@@ -1,0 +1,48 @@
+.pm-project-picker {
+    display: flex;
+    align-items: center;
+    flex: 0 1 28rem;
+    min-width: min(17rem, 100%);
+    max-width: 100%;
+    gap: .125rem;
+}
+
+.pm-project-picker ::deep .pm-project-menu {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 0;
+}
+
+.pm-project-picker ::deep .pm-project-activator {
+    max-width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    font-size: 1rem;
+    font-weight: 600;
+    text-transform: none;
+}
+
+.pm-project-picker ::deep .pm-project-activator .mud-button-label {
+    min-width: 0;
+    width: 100%;
+}
+
+.pm-project-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 1 1 auto;
+    text-align: start;
+}
+
+.pm-project-option {
+    display: block;
+    max-width: min(24rem, 75vw);
+    overflow-wrap: anywhere;
+    text-transform: none;
+}
+
+.pm-project-picker ::deep .pm-project-page {
+    white-space: nowrap;
+}

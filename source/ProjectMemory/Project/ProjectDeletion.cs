@@ -1,11 +1,5 @@
 namespace ProjectMemory.Project;
 
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -13,6 +7,12 @@ using ProjectMemory.Database;
 using ProjectMemory.MemoryFiles;
 using ProjectMemory.Routing;
 using ProjectMemory.Tools;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 /// <summary>
 /// Commits an irreversible access block before quarantining a project and finishing the registry cascade.
@@ -54,6 +54,25 @@ internal sealed class ProjectDeletion(IDbContextFactory<ProjectMemoryDbContext> 
     internal Task<AdministrationResponse<ProjectDeletionResult>> DeleteAsync(string context, string expectedProjectId, CancellationToken token)
     {
         return projects.RunAdministrativeWriteAsync(context, expectedProjectId, route => DeleteLockedAsync(route.MemoryProjectId, token), token, allowPendingDeletion: true);
+    }
+
+    /// <summary>
+    /// Deletes an explicitly selected project after verifying its confirmed name under exclusive admission.
+    /// </summary>
+    /// <param name="id">The immutable UUID of the intended project.</param>
+    /// <param name="confirmedName">The exact project name entered by the administrator.</param>
+    /// <param name="token">Cancellation between durable steps.</param>
+    /// <param name="authorize">Caller-owned session revalidation at admission.</param>
+    /// <returns>Confirmation of complete deletion or a structured error.</returns>
+    internal Task<AdministrationResponse<ProjectDeletionResult>> DeleteByIdAsync(Guid id, string? confirmedName, CancellationToken token, Action authorize)
+    {
+        return projects.RunByIdAsync(id, ProjectAccess.Write, false, project =>
+        {
+            if (!string.Equals(project.MemoryProjectName, confirmedName, StringComparison.Ordinal))
+                return Task.FromResult(AdministrationResponse<ProjectDeletionResult>.Failure(ErrorCode.Conflict));
+
+            return DeleteLockedAsync(project.MemoryProjectId, token);
+        }, token, authorize);
     }
 
     /// <summary>

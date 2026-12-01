@@ -1,0 +1,25 @@
+@foreach (var node in Nodes)
+{
+    @if (node.Path is null)
+    {
+        <MudTreeViewItem T="NoteTreeNode" @key="node" Value="@node" Expanded="true" Icon="@Icons.Material.Filled.Folder" IconExpanded="@Icons.Material.Filled.FolderOpen">
+            <BodyContent Context="folder">
+                <span class="pm-tree-label">@node.Name</span>
+            </BodyContent>
+            <ChildContent>
+                <NoteTree Nodes="node.Children" SelectedPath="@SelectedPath" Disabled="Disabled" OnOpen="OnOpen" />
+            </ChildContent>
+        </MudTreeViewItem>
+    }
+    else
+    {
+        <MudTreeViewItem T="NoteTreeNode" @key="node" Value="@node" CanExpand="false" Icon="@Icons.Material.Filled.Description">
+            <BodyContent Context="note">
+                @* The action must complete before the loaded note is highlighted. Keep tree selection read-only. *@
+                <MudButton FullWidth="true" Class="justify-start text-none" Size="Size.Small" Color="@(node.Path == SelectedPath ? Color.Primary : Color.Default)" Variant="@(node.Path == SelectedPath ? Variant.Filled : Variant.Text)" Disabled="@Disabled" OnClick="() => OnOpen.InvokeAsync(node.Path!)" title="@node.Path" aria-current="@(node.Path == SelectedPath ? "true" : null)">
+                    <span class="pm-tree-label">@node.Name</span>
+                </MudButton>
+            </BodyContent>
+        </MudTreeViewItem>
+    }
+}

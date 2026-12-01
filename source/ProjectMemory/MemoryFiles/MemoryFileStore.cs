@@ -74,12 +74,7 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
     /// <returns>The selected text, read extent, address and whole-file hash.</returns>
     internal MemoryReadResult Read(Guid id, string path, int startLine, int lineCount, int? byteOffset = null, int? maxBytes = null)
     {
-        var file = MemoryPath(id, path, create: false);
-        RequireFile(file);
-        using var stream = OpenRead(file);
-        checkpoint?.Invoke(LifecycleCheckpoint.Reading);
-        var bytes = ReadBytes(stream);
-        RequireValidUtf8(bytes);
+        var bytes = ReadRaw(id, path);
 
         // LF is a single byte in valid UTF-8, so line and page boundaries share raw byte coordinates.
         var start = SkipLines(bytes, 0, startLine - 1);
@@ -98,6 +93,23 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         var returnedBytes = pageEnd - offset;
         return new MemoryReadResult(id, path, Hash(bytes), Utf8.GetString(bytes, offset, returnedBytes), bytes.Length, offset, returnedBytes,
             offset == 0 && pageEnd == bytes.Length, pageEnd < end ? pageEnd : null);
+    }
+
+    /// <summary>
+    /// Reads the complete validated UTF-8 note without changing its original bytes.
+    /// </summary>
+    /// <param name="id">The revalidated active project under shared admission.</param>
+    /// <param name="path">The exact project-relative Markdown address.</param>
+    /// <returns>The bounded original file bytes, including any BOM and line endings.</returns>
+    internal byte[] ReadRaw(Guid id, string path)
+    {
+        var file = MemoryPath(id, path, create: false);
+        RequireFile(file);
+        using var stream = OpenRead(file);
+        checkpoint?.Invoke(LifecycleCheckpoint.Reading);
+        var bytes = ReadBytes(stream);
+        RequireValidUtf8(bytes);
+        return bytes;
     }
 
     /// <summary>
@@ -276,6 +288,17 @@ internal sealed class MemoryFileStore(IOptions<ProjectMemoryOptions> options, Ac
         var entries = Scan(id, folder, token);
         var page = entries.Skip(offset).Take(limit).Select(entry => entry.Path).ToArray();
         return new MemoryListResult(id, page, offset, limit, entries.Count - offset > limit);
+    }
+
+    /// <summary
+    /// >Lists all note addresses in a single bounded scan for the administrative tree.
+    /// </summary>
+    /// <param name="id">The revalidated active project UUID.</param>
+    /// <param name="token">Cancellation during the scan.</param>
+    /// <returns>Exact project-relative Markdown paths.</returns>
+    internal string[] ListAllPaths(Guid id, CancellationToken token)
+    {
+        return Scan(id, string.Empty, token).Select(entry => entry.Path).ToArray();
     }
 
     /// <summary>Resolves an exact selection using the same managed boundary as listing and reading.</summary>
