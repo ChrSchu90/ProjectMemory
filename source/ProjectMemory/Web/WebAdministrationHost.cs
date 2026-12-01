@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.XmlEncryption;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
@@ -63,6 +65,15 @@ internal static class WebAdministrationHost
         services.AddSingleton(forwarding);
         services.AddSingleton<AdminSessions>();
         services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        
+        // The framework also initializes its XML key ring independently of the ephemeral provider.
+        services.AddSingleton<InMemoryXmlRepository>();
+        services.AddOptions<KeyManagementOptions>().Configure<InMemoryXmlRepository>((options, repository) =>
+        {
+            options.XmlRepository = repository;
+            options.XmlEncryptor = new NullXmlEncryptor();
+        });
+        
         // The trusted proxy's effective request scheme determines whether cookies are Secure.
         services.AddAuthentication(AdminSessions.Scheme).AddCookie(AdminSessions.Scheme, options =>
         {
