@@ -26,7 +26,7 @@ skills/
     └── opencode/
 ```
 
-Maintain the [skill](common/SKILL.md), eight technical references and instruction sections once under `common/`. Keep the shared description within 200 characters for broad client compatibility. The main skill text is identical across all clients; [Hermes metadata](clients/hermes/frontmatter.yaml) extends only the packaged frontmatter. Context selection follows the actual task environment, not the agent brand.
+Maintain the [skill](common/SKILL.md), technical references and instruction sections once under `common/`. Keep the shared description within 200 characters for broad client compatibility. The main skill text is identical across all clients; [Hermes metadata](clients/hermes/frontmatter.yaml) extends only the packaged frontmatter. Context selection follows the actual task environment, not the agent brand.
 
 Run `bash skills/build-skills.sh` from the repository root to create `ProjectMemory-skill-<client>.zip` archives under the ignored `skills/dist/` directory, or obtain the appropriate archive from a release. Each contains one `project-memory/` folder with `SKILL.md`, local `references/`, mergeable instruction sections and any supported client metadata/assets. The GitHub workflow uses the same builder and attaches the archives to eligible tagged releases. Do not install a client source folder by itself.
 
