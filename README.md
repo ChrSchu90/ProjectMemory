@@ -56,7 +56,7 @@ A minimal Docker Compose example is available in [`examples/`](examples/compose.
 docker compose --env-file examples/.env -f examples/compose.yml up -d project-memory
 ```
 
-The example also includes an OpenAI Secure MCP Tunnel service, which you can start separately after configuring its credentials. The default MCP endpoint is `http://127.0.0.1:8000/mcp`, with data stored in a persistent Docker volume. Adapt the image tag, runtime UID/GID and network exposure to your deployment.
+The example also includes an OpenAI Secure MCP Tunnel service, which you can start separately after configuring its credentials. By default, no host ports are published and data is stored in a persistent Docker volume. Adapt the image tag, runtime UID/GID and network exposure to your deployment.
 
 Alternatively, run a local container without Compose:
 
