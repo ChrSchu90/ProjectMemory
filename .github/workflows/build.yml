@@ -12,6 +12,7 @@ on:
       - '**/*.md'
       - '**/*.png'
       - '**/*.svg'
+      - 'examples/**'
       - 'LICENSE*'
     tags:
       - 'v*'
