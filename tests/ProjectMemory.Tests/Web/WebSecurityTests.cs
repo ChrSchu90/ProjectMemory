@@ -332,6 +332,95 @@ public sealed class WebSecurityTests
     }
 
     /// <summary>
+    /// Verifies that external document navigation can open the workspace and login page without bypassing the origin check.
+    /// </summary>
+    /// <param name="scheme">The effective browser request scheme.</param>
+    /// <param name="site">The relationship between the initiating page and the administration origin.</param>
+    /// <param name="path">The requested page.</param>
+    [TestMethod]
+    [DataRow("http", "same-site", "/")]
+    [DataRow("http", "cross-site", "/login")]
+    [DataRow("https", "same-site", "/login")]
+    [DataRow("https", "cross-site", "/")]
+    public void ExternalPageNavigationRetainsOriginValidation(string scheme, string site, string path)
+    {
+        var context = new DefaultHttpContext();
+        var request = context.Request;
+        request.Scheme = scheme;
+        request.Host = new HostString("admin.example.test");
+        request.Method = HttpMethods.Get;
+        request.Path = path;
+        request.Headers["Sec-Fetch-Site"] = site;
+        request.Headers["Sec-Fetch-Mode"] = "navigate";
+        request.Headers["Sec-Fetch-Dest"] = "document";
+        Assert.IsTrue(WebRequestBoundary.IsAllowedBrowserRequest(request));
+        request.Headers.Origin = $"{scheme}://admin.example.test";
+        Assert.IsTrue(WebRequestBoundary.IsAllowedBrowserRequest(request));
+        request.Headers.Origin = $"{scheme}://other.example.test";
+        Assert.IsFalse(WebRequestBoundary.IsAllowedBrowserRequest(request));
+        request.Headers.Origin = "null";
+        Assert.IsFalse(WebRequestBoundary.IsAllowedBrowserRequest(request));
+        request.Headers.Remove("Origin");
+        request.Headers.Upgrade = "websocket";
+        Assert.IsFalse(WebRequestBoundary.IsAllowedBrowserRequest(request));
+        request.Headers.Origin = $"{scheme}://admin.example.test";
+        Assert.IsFalse(WebRequestBoundary.IsAllowedBrowserRequest(request));
+    }
+
+    /// <summary>
+    /// Verifies that external requests other than top-level GET navigation to the two pages remain forbidden.
+    /// </summary>
+    /// <param name="method">The HTTP request method.</param>
+    /// <param name="path">The requested path.</param>
+    /// <param name="mode">The Fetch Metadata request mode, or an empty string when absent.</param>
+    /// <param name="destination">The Fetch Metadata destination, or an empty string when absent.</param>
+    [TestMethod]
+    [DataRow("POST", "/login", "navigate", "document")]
+    [DataRow("POST", "/logout", "navigate", "document")]
+    [DataRow("HEAD", "/", "navigate", "document")]
+    [DataRow("GET", "/", "cors", "empty")]
+    [DataRow("GET", "/login", "no-cors", "empty")]
+    [DataRow("GET", "/", "navigate", "iframe")]
+    [DataRow("GET", "/login", "navigate", "frame")]
+    [DataRow("GET", "/", "", "")]
+    [DataRow("GET", "/login", "navigate", "")]
+    [DataRow("GET", "/", "", "document")]
+    [DataRow("GET", "/", "navigate,cors", "document")]
+    [DataRow("GET", "/login", "navigate", "document,iframe")]
+    [DataRow("GET", "/_blazor", "navigate", "document")]
+    [DataRow("GET", "/note-editor.js", "navigate", "document")]
+    [DataRow("GET", "/downloads/projects/00000000-0000-0000-0000-000000000001", "navigate", "document")]
+    [DataRow("GET", "/downloads/projects/00000000-0000-0000-0000-000000000001/note", "navigate", "document")]
+    [DataRow("GET", "/login/other", "navigate", "document")]
+    public void ExternalNonPageRequestsRemainForbidden(string method, string path, string mode, string destination)
+    {
+        var context = new DefaultHttpContext();
+        var request = context.Request;
+        request.Scheme = "https";
+        request.Host = new HostString("admin.example.test");
+        request.Method = method;
+        request.Path = path;
+        if (mode.Length != 0)
+        {
+            request.Headers["Sec-Fetch-Mode"] = mode;
+        }
+
+        if (destination.Length != 0)
+        {
+            request.Headers["Sec-Fetch-Dest"] = destination;
+        }
+
+        foreach (var site in new[] { "same-site", "cross-site" })
+        {
+            request.Headers["Sec-Fetch-Site"] = site;
+            request.Headers.Remove("Origin");
+            Assert.IsFalse(WebRequestBoundary.IsAllowedBrowserRequest(request), site);
+            request.Headers.Origin = "https://admin.example.test";
+            Assert.IsFalse(WebRequestBoundary.IsAllowedBrowserRequest(request), site);
+        }
+    }
+
+    /// <summary>
     /// Verifies that HTTP and HTTPS navigation and same-origin forms are supported while other schemes are rejected.
     /// </summary>
     /// <param name="scheme">The effective browser request scheme.</param>
