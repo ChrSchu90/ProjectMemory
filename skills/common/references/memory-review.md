@@ -1,44 +1,25 @@
 # Memory review and consolidation
 
-Improve the quality, consistency, and retrievability of existing project knowledge. Respect the user's organization and all existing context, mutation, and approval requirements.
+Improve existing knowledge quality, consistency and retrieval within the user's organization and all context/mutation/approval rules. During normal work correct relevant encountered issues only; broader reviews require explicit request. Review is read-only unless corrections/consolidation are also authorized.
 
-## When to review
+## Procedure
 
-- During normal project work, address relevant issues in encountered notes without expanding the task into a general cleanup.
-- Perform a broader memory review when explicitly requested by the user.
-- Treat a review request as read-only unless the user also authorizes corrections or consolidation.
+1. Establish exact context and review scope; inventory relevant notes with `list_memories`, find related content via `search_memories`.
+2. Read relevant notes; compare with one another and authoritative evidence. Distinguish confirmed issues from suspected ones.
+3. Report exact paths, supporting evidence and proposed corrections. Apply only authorized changes under standard CAS/conflict/approval rules; verify actual outcomes.
 
-## Review workflow
+## Criteria
 
-1. Establish the exact project context and requested review scope.
-2. Use `list_memories` to inventory relevant notes and `search_memories` to identify related content.
-3. Read the relevant notes and compare their claims with each other and available authoritative evidence.
-4. Identify confirmed issues and distinguish them from suspected problems.
-5. Report findings with exact note paths, supporting evidence, and proposed corrections.
-6. Apply authorized changes using the standard mutation, conflict-handling, and approval rules. Verify actual tool outcomes.
+- Accuracy: verified outdated/incorrect claims (age alone is not obsolescence).
+- Duplication: unnecessary maintenance or inconsistent copies.
+- Consistency: conflicting facts, decisions or recommendations with unclear status/relationship.
+- Uncertainty: hypotheses/proposals presented as facts/accepted decisions.
+- Relevance: transient information, redundant logs or obsolete details without lasting value.
+- Retrievability: vague filenames/headings, inconsistent terminology, unrelated topics together.
+- Organization: fragmentation, oversized notes or broken references.
 
-## Review criteria
+## Consolidate safely
 
-- **Accuracy:** Incorrect or outdated statements that contradict verified current evidence. Age alone does not make knowledge obsolete.
-- **Duplication:** Repeated knowledge that creates unnecessary maintenance or inconsistent copies.
-- **Consistency:** Conflicting facts, decisions, or recommendations whose relationship or status is unclear.
-- **Uncertainty:** Hypotheses, assumptions, or proposals presented as confirmed facts or accepted decisions.
-- **Relevance:** Transient information, redundant logs, or obsolete details with no lasting value.
-- **Retrievability:** Unclear filenames, vague headings, inconsistent terminology, or unrelated topics combined in one note.
-- **Organization:** Unnecessarily fragmented or oversized notes and broken references to related notes.
+Prefer improving existing notes over new summaries/duplicates. Read all affected content before consolidating across notes; preserve unique useful information, evidence, rationale and meaningful history. Do not silently resolve uncertain contradictions or revise established decisions. Obtain explicit approval for deletions/moves, significant content removal, broad restructuring and decision changes. Verify retained information was successfully preserved before any approved deletion. No mandatory folders, tags, metadata or templates.
 
-## Consolidation rules
-
-- Prefer improving existing notes over creating additional summaries or duplicates.
-- Preserve unique useful information, relevant evidence, decision rationale, and meaningful history.
-- Read all affected content before consolidating information across notes.
-- Do not silently resolve uncertain contradictions or change established decisions.
-- Obtain explicit approval before deleting or moving notes, removing significant content, broadly restructuring the collection, or changing established decisions.
-- When consolidating multiple notes, verify that retained information has been successfully preserved before performing any approved deletion.
-- Do not impose mandatory folders, metadata, tags, or note templates.
-
-## Review results
-
-Report the reviewed scope, confirmed findings, unresolved questions, proposed changes, completed authorized changes, and relevant limitations.
-
-Do not claim an exhaustive review when notes could not be inspected or tool limits prevented complete coverage. If no meaningful issues are found, leave the existing knowledge unchanged.
+Report reviewed scope, confirmed findings, unresolved questions, proposed/completed authorized changes and limitations. Never claim exhaustive coverage when notes could not be inspected or tool limits intervened. Leave knowledge unchanged if no meaningful issue exists.

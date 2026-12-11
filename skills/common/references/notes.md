@@ -4,48 +4,49 @@
 
 - [Storage model](#storage-model)
 - [Create without duplicates](#create-without-duplicates)
+- [Reading complete notes in byte pages](#reading-complete-notes-in-byte-pages)
 - [Targeted CAS patch](#targeted-cas-patch)
 - [Full-file CAS update](#full-file-cas-update)
 - [Moving or renaming a note](#moving-or-renaming-a-note)
 - [Deletion and uncertain outcomes](#deletion-and-uncertain-outcomes)
-- [Durable documentation](#durable-documentation)
 
 ## Storage model
 
-Every memory is a plain UTF-8 `.md` file addressed by its **exact project-relative path** within a selected server-owned project UUID root. Valid file paths are slash-separated, at most 16 components and 1,024 UTF-8 bytes in total; no component may be empty or start/end with a dot or space, and components use permitted letters, numbers, spaces, dots, hyphens, and underscores. Each component is at most 255 UTF-8 bytes. Prefer portable names that avoid Windows reserved device names such as `CON.md`, `NUL.md`, `COM1.md` or a parent folder named `AUX`; these are invalid on Windows. Do not supply absolute paths, `..`, a host storage root, titles, note UUIDs, or permalinks as selectors.
+Notes are plain UTF-8 `.md` files addressed by exact project-relative paths under a server-owned UUID root. Slash-separated paths: at most 16 components, 1,024 UTF-8 bytes total, 255 UTF-8 bytes/component. No empty components, leading/trailing dots/spaces; use permitted letters, numbers, spaces, dots, hyphens, underscores. Avoid Windows reserved device names (`CON.md`, `NUL.md`, `COM1.md`, parent `AUX`), invalid on Windows. No absolute paths, `..`, host roots, title/UUID/permalink selectors.
 
-Keep notes reasonably small. Creation, updates and patch results reject NUL (U+0000) characters with `INVALID_CONTENT`. Existing or offline-imported NUL-containing files remain excluded from search and cannot be patched; they may still be read, repaired with NUL-free replacement content, moved without changing their bytes, or explicitly deleted using the project UUID and hash checks. No mandatory frontmatter, structured observation schema, database note index, graph, note lifecycle state, or server-side note ranking exists. User documentation conventions take priority; see [Note conventions](note-conventions.md) for optional defaults.
+Keep notes small (max 1,048,576 UTF-8 bytes). Create/update and patch source/result reject NUL (U+0000) with `INVALID_CONTENT`. Legacy/imported NUL notes are not searchable or patchable; may be read, repaired by valid full replacement, moved byte-identically or explicitly deleted with UUID/hash. No required frontmatter, observation schema, note index/graph/lifecycle/ranking. Follow [Note conventions](note-conventions.md) for quality, user organization and durable English prose.
 
 ## Create without duplicates
 
-1. Work only in the correctly bound context selected according to the active task's identity rules.
-2. Identify durable content worth retaining; do not store the chat transcript, transient guesses, redundant copies of external source documents, or secrets.
-3. Search/list for existing notes on the subject. Keep the `data.project_id` from the verified results in this context (or obtain it using `resolve_context`). Read an appropriate existing note and **update** it instead of creating a near duplicate.
-4. If no suitable note exists, choose a descriptive topic-based relative `.md` path that fits the user's conventions and call `create_memory(context_id, expected_project_id, path, content)` with complete English Markdown without NUL characters, at most 1,048,576 UTF-8 bytes.
-5. Check the application envelope for success and the returned `project_id`. On `PROJECT_MISMATCH`, stop and verify the intended target; never replace the UUID just to retry. `ALREADY_EXISTS` means the name now exists; inspect it and decide whether to incorporate the new finding, not overwrite blindly.
+1. Select the correct bound context; retain only durable useful material, no chat transcripts, transient guesses, redundant source copies or secrets. Search/list first; use verified same-context `data.project_id` (or `resolve_context`). Read and improve a suitable existing note instead of duplicating it.
+2. Otherwise choose a descriptive valid relative path; call `create_memory(context_id, expected_project_id, path, content)` with complete NUL-free English Markdown within size limit. Check envelope and returned UUID. `ALREADY_EXISTS`: inspect/reconcile, never blindly overwrite. `PROJECT_MISMATCH`: stop and verify target, never substitute UUID to retry.
 
 ## Reading complete notes in byte pages
 
-Prefer the default full-file read. If the client cannot reliably deliver a large response, request `read_memory(context_id, path, max_bytes=32768)` or a smaller suitable UTF-8 byte budget; this value is only an example, not a server default or a client token limit. For a complete read, omit line selection parameters.
+Prefer default full read (omit line selection and byte controls). If response too large, use e.g. `read_memory(context_id, path, max_bytes=32768)` or smaller (example, not server default/token limit).
 
-1. Start at byte offset zero. Follow each returned `next_byte_offset` with the same context and path, the same line selection (if any), and a suitable `max_bytes`. Do not calculate offsets from character counts or assume every page uses the entire budget.
-2. Check the actual successful result, require the same `project_id`, `path`, `content_hash` and `total_bytes` on every page, and require contiguous offsets. Each non-final page must advance by `returned_bytes` to `next_byte_offset`. Preserve the content exactly, including BOM, CRLF, LF and a missing final newline. Do not insert separators when joining pages. When programmatic verification is available, verify UTF-8 byte lengths and the reconstructed raw SHA-256 against the metadata.
-3. For an update, verify that the collected pages cover all bytes from zero through `total_bytes` with no gaps or overlap. `is_complete` describes only one response, so the last page of a multi-page read can correctly be incomplete. A null continuation means the selected range ended, not necessarily the file.
-4. If the client truncates or hides any part, retry the affected read with a smaller budget when safe. Discard the assembly on a hash or size change and restart from zero within the original project; on a project UUID change, stop and verify the intended target. Never combine pages from different file versions or proceed when complete untruncated content cannot be established. Page metadata and CAS cannot prove that an agent received or retained the entire content.
+1. For a full read start at byte zero, follow each actual `next_byte_offset` with the same context/path/line selection (if any) and suitable `max_bytes`. Never compute offsets from characters or assume full budget used.
+2. Check each successful result: identical `project_id`, `path`, whole `content_hash`, `total_bytes`; contiguous offsets, next offset advances by `returned_bytes`. Preserve BOM, CRLF, LF and absent final newline; concatenate without separators. Verify reconstructed raw UTF-8 byte lengths/SHA-256 when programmatic verification is actually available.
+3. For replacement require complete coverage from zero to `total_bytes`, no gaps/overlap. `is_complete` describes one response; final partial page can be incomplete. Null continuation means selected range ended, not necessarily file. Metadata/CAS cannot prove received or retained content.
+4. If hidden/truncated, retry affected read with smaller budget when safe. Changed hash/size: discard assembly, restart from zero within original project. Changed UUID: stop and verify target. Never mix versions or replace without full untruncated text.
 
-See [MCP interface](mcp-interface.md) for parameter bounds and exact read extent semantics.
+See [MCP interface](mcp-interface.md) for exact read extent/parameter bounds.
 
 ## Targeted CAS patch
 
-Use `patch_memory(context_id, expected_project_id, expected_content_hash, path, patch)` for a targeted append, insert, replacement or removal within one existing note. Full-file replacement remains available through `update_memory`; use `move_memory` for a file move rather than a patch. No merge operation is provided.
+Prefer `patch_memory(context_id, expected_project_id, expected_content_hash, path, patch)` for append/insert/replace/remove within one existing note; full replacement via update, file move via move, no merge tool.
 
-1. Read the original affected text and sufficient surrounding context via `read_memory` in the exact same context and path. A line range or byte pages may suffice; the read returns the full original raw SHA-256 even for a partial range. Verify matching project UUID, path, hash and total size across any pages used, and do not reconstruct hunks from truncated or stale excerpts.
-2. Build an ordinary Git unified diff with the same project-relative `a/` and `b/` path. Include sufficient unambiguous context (normally three lines on each side where available) and preserve exact UTF-8 text, BOM, line endings and trailing whitespace. Git may relocate a hunk based on matching context, not just its declared line number. If the context is ambiguous, read more before generating the diff. For a missing final newline use the standard `\ No newline at end of file` marker. No synthetic blob hashes are required.
-3. Send the original `project_id` and `content_hash` as `expected_project_id` and `expected_content_hash`. Send the raw diff, not Markdown code fences, CLI flags or a shell command. The diff may have multiple hunks but may modify only the one existing file; no file creation, deletion, rename, copy, mode change or binary patch. To empty an existing note use a full Git diff with a `diff --git` header and both original paths (not `/dev/null`).
-4. Check the actual application envelope and returned project UUID, path and whole-file hash. Git's applicability check and application run on a private copy; the server holds the project's write guard through atomic publication. A byte-identical result returns the same hash. Client confirmation may be required because the tool is annotated destructive.
-5. On `CONFLICT` or `INVALID_PATCH`, reread and reconcile the relevant current text and enough context within the original project before rebuilding the diff. Do not attach a new hash to stale hunks. Stop on `PROJECT_MISMATCH` or suspected reassignment. If a patch would exceed the input budget, use smaller independently justified edits or a full-read `update_memory` as appropriate, respecting the original approval boundary. Verify uncertain outcomes before retrying.
+1. Read affected original and sufficient surrounding context via `read_memory` in exact context/path. Range or byte pages suffice; whole raw SHA-256 returned even for partial reads. Verify same UUID/path/hash/total size across pages; no truncated/stale hunks.
+2. Build ordinary Git unified diff with matching project-relative `a/` and `b/` paths. Include sufficient unambiguous context (normally three lines each side where available); Git can relocate hunks, so read more if ambiguous. No synthetic blob hashes required.
+   - Prefix each body line with one ASCII space for unchanged context (even empty lines), `-` for removed, `+` for added.
+   - Old hunk count = context + removed; new = context + added. Match header counts to body.
+   - Preserve exact original BOM, text, trailing whitespace and LF/CRLF in context/removed lines. Never normalize patch body.
+   - For a final line lacking newline, put `\ No newline at end of file` immediately after corresponding hunk line; marker not included in counts.
+3. Send source-read UUID/hash as preconditions and raw diff (not fenced text, CLI flags or shell command). Multiple hunks allowed in one file only; no create/delete/rename/copy/mode/binary changes. To empty a note, use full `diff --git` header with both original paths, not `/dev/null`.
+4. Check envelope and returned UUID/path/whole hash. Git checks scope/applicability and applies on a private copy under continuous project write guard through atomic publication. Byte-identical result returns same hash. Respect destructive confirmation.
+5. `CONFLICT`/`INVALID_PATCH`: reread affected current text/context in original UUID, reconcile/rebuild; no stale hunks/new hash. Stop on mismatch/suspected reassignment. For input cap use smaller independently justified edits or full-read update within approval. If reliable patch impossible, use update only with complete current text and preservation of unrelated content; otherwise stop/report. Verify uncertain outcomes before retry.
 
-**Illustrative diff only** for `architecture/context-routing.md`:
+Illustrative diff (not executed):
 
 ```diff
 diff --git a/architecture/context-routing.md b/architecture/context-routing.md
@@ -58,51 +59,26 @@ diff --git a/architecture/context-routing.md b/architecture/context-routing.md
 +Verify the bound project UUID before mutations.
 ```
 
-The `patch` input limit is 2 MiB (including headers, context and removed text); the original and final file limits remain 1 MiB. Patches require valid UTF-8 original and resulting content without NUL. For legacy NUL-containing notes use the existing full replacement repair procedure instead. See [Errors](errors.md) for patch failures and recovery guidance.
+Diff max 2 MiB (2,097,152 UTF-8 bytes including headers/context/removals); source/result max 1 MiB, valid UTF-8, no NUL. Legacy NUL repair requires full replacement. See [Errors](errors.md) for diagnostics.
 
 ## Full-file CAS update
 
-`update_memory` replaces **all** file bytes. The agent must preserve any unrelated valid content that should remain. Prefer `patch_memory` for targeted changes.
+`update_memory` replaces all file bytes; preserve unrelated valid content. Prefer patch for targeted changes.
 
-1. Use `read_memory(context_id, path)` for the **complete** current content, `project_id` and `content_hash`; omit all optional parameters for a full read. Check `is_complete`, `byte_offset`, `returned_bytes` and `total_bytes`, and ensure the client has not truncated the content. If necessary, use the byte pagination procedure above. A whole-file hash from a partial response does not establish completeness. Do not update unless the entire original content is available.
-2. Prepare the full, coherent replacement in English, preserving unrelated content, exact technical literals, evidence, and any important supersession rationale. Avoid silent changes to confirmed project decisions.
-3. Call `update_memory(context_id, expected_project_id, expected_content_hash, path, content)` with **the project UUID and hash from that complete read**. The hash represents SHA-256 of the original raw bytes, not a hash of normalized text, a line excerpt, or regenerated Markdown.
-4. Do **not** perform a redundant second read immediately before each update merely as a ritual: the server checks the active binding, expected project UUID and CAS while holding the project's write guard. Another writer changing the file will yield `CONFLICT`.
-5. On `CONFLICT`, reread the full current file in the same context and path, require the original project UUID, compare with the intended change, reconcile without losing others' edits, and use the new hash for any safe retry. Stop on `PROJECT_MISMATCH`, persistent conflicts or suspected reassignment; never replace the UUID just to retry an old mutation; never combine a hash and content from different notes or contexts. Ask when incompatible edits or changed decisions require judgement. Never retry by reusing a stale hash or replace content blindly.
-6. Inspect the actual MCP result, `ok`, `error`, and returned `project_id` and `content_hash`. Read back when the change is important or a result is uncertain. A successful write with an unambiguous result does not require a routine verification read. A client confirmation may still be required because the current tool is marked destructive, even for a routine document update.
-
-**Example procedure only, not an executed call:**
-
-```text
-read_memory(context_id="chat:MyProject", path="architecture/context-routing.md")
-  -> data.project_id, data.content and data.content_hash (from the entire file)
-update_memory(context_id="chat:MyProject",
-              expected_project_id=<UUID returned by full read>,
-              expected_content_hash=<hash returned by full read>,
-              path="architecture/context-routing.md",
-              content=<complete revised English Markdown>)
-```
-
-Do not submit placeholder context IDs, placeholder UUIDs or hash strings, or the pseudo-call notation verbatim.
+1. `read_memory(context_id, path)` with no optional parameters; obtain complete current content/UUID/hash. Check `is_complete`, `byte_offset`, `returned_bytes`, `total_bytes` and client truncation; assemble pages as above if needed. Whole-file hash of a partial response does not prove completeness.
+2. Prepare coherent full replacement in English, preserving unrelated content, exact technical literals, evidence and meaningful supersession rationale; never silently change accepted decisions.
+3. Call `update_memory(context_id, expected_project_id, expected_content_hash, path, content)` with the UUID and raw SHA-256 from the complete read (not normalized text, excerpt or regenerated Markdown). Never submit placeholder IDs/hashes or pseudo-call notation. No ritual immediate reread: server checks route/UUID/CAS under write guard.
+4. On `CONFLICT`, reread entire current file in same context/path and original UUID; compare/reconcile with concurrent edits, use new hash only with fresh reconciled content. Stop on mismatch, persistent conflict or suspected reassignment; ask about incompatible edits/decisions. Never mix notes/contexts or blindly overwrite/retry stale hash.
+5. Check actual MCP/application result and UUID/hash; read back important or uncertain changes, not routine unambiguous successes. Honor destructive confirmation.
 
 ## Moving or renaming a note
 
-Use `move_memory(context_id, expected_project_id, expected_content_hash, path, new_path)` for one existing readable note within the same project. Obtain explicit user approval for both exact paths. Read the source with `read_memory` to obtain its project UUID and whole-file hash; a targeted read is sufficient because the bytes are not replaced. The destination must be a valid free path; never simulate an overwrite or cross-project move. Missing destination directories are created, but empty source directories and Markdown links in other notes are left unchanged.
+`move_memory(context_id, expected_project_id, expected_content_hash, path, new_path)`: one existing readable note in same project, explicit approval of both exact paths. Read source UUID/whole hash (targeted read sufficient). Destination valid and free; no overwrite, cross-project/folder move or conversion. Managed move under exclusive guard, not client create/delete. Creates missing destination folders; leaves empty source folders and Markdown links unchanged; failed/cancelled move may leave empty destination folders. No arbitrary-filesystem crash-atomicity guarantee.
 
-The result reports the destination `path` and unchanged `content_hash`. Identical source and destination paths succeed without a physical change only after the source validation and CAS checks. Case-only renames work only where the new spelling is a distinct absent path; on case-insensitive filesystems use a different destination or consult the operator. The server uses a managed filesystem move under the exclusive project guard, not a client-side create/delete sequence. It does not guarantee crash-atomic moves on all filesystems. A failed or cancelled move may leave empty destination directories.
-
-On `CONFLICT`, reread and reconcile the source within the original project. On `ALREADY_EXISTS`, inspect the destination; do not overwrite it or delete it to bypass the refusal. On `PROJECT_MISMATCH` stop. After an uncertain outcome, check **both** paths and the expected project UUID/hash before considering any further mutation; an absent source alone does not prove success. Do not automatically retry with a new source or destination.
+Result: destination path and unchanged hash. Identical exact paths are checked no-op. Case-only rename requires distinct absent path on case-sensitive storage; otherwise choose different destination or consult operator. On `CONFLICT` reread/reconcile original source; `ALREADY_EXISTS` inspect destination, never overwrite/delete to bypass. On `PROJECT_MISMATCH` stop. Uncertain outcome: verify both paths and original UUID/hash; absent source alone is not success. Never auto-retry with changed paths.
 
 ## Deletion and uncertain outcomes
 
-`delete_memory(context_id, expected_project_id, expected_content_hash, path)` deletes one exact file after verifying the expected project and raw-byte CAS. Obtain explicit user approval for the **named file** and intended loss; then ensure the exact target, project UUID and current full-file hash are known from `read_memory`. Reconcile a changed target and confirm again if the authorized deletion would now remove materially different content. Refuse ambiguous bulk deletion or unapproved reorganization. Project deletion is a distinct single destructive administrative call and permanently removes all notes and bindings; approval must identify the actual target project UUID.
+`delete_memory(context_id, expected_project_id, expected_content_hash, path)` removes one exact file. Obtain explicit approval of named file and intended loss, then source-read UUID/current whole hash. Reconcile changed target; confirm again if materially different content would be lost. Refuse ambiguous bulk deletion/unapproved reorganization. Project deletion is distinct, one irreversible call removing notes/bindings, requiring approval of actual UUID.
 
-If a call times out, the client disconnects, or confirmation is ambiguous, **do not assume success or failure and blindly repeat** a creation, replacement, patch, move, or deletion. Where possible, reread the exact path or list in the same context, verify the original project UUID, and check the visible state and discuss ambiguity before further mutation. A changed or unavailable binding prevents verification of the original target. Failure to verify means the outcome remains unknown.
-
-Manual edits, bulk imports, backup and restore of the private `/data` volume are **operator tasks performed only when the service is fully stopped**. Do not suggest editing service storage concurrently with a running service.
-
-## Durable documentation
-
-Store confirmed findings, constraints, decisions with rationale, meaningful open issues, and useful investigation checkpoints in English. Relevant unresolved hypotheses may be recorded **clearly as provisional**, not as accepted facts. An agent may not independently replace a previously accepted architectural decision with a newly suggested one.
-
-Prefer smaller, topic-oriented notes over a growing single document when no user convention exists. Never force a project plan, an ADR methodology, metadata tags, or a repository layout as a prerequisite to using memory.
+Timeout/disconnection/ambiguous confirmation does not prove failure or success. Before any mutation retry, inspect exact path/list in same context and original UUID when possible, compare visible state, discuss ambiguity. Changed/unavailable route prevents original-target verification; report unknown. See [Errors](errors.md) for administrative recovery. Manual edits/imports/backup/restore of `/data` are operator-only with service fully stopped; no live storage edits.

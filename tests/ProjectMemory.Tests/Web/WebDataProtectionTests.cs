@@ -48,16 +48,16 @@ public sealed class WebDataProtectionTests
         var repository = new InMemoryXmlRepository();
         var original = XElement.Parse("<key id='sample'><descriptor>original</descriptor></key>");
         var expected = new XElement(original);
-        Assert.AreEqual(0, repository.GetAllElements().Count);
+        Assert.IsEmpty(repository.GetAllElements());
         repository.StoreElement(original, "key-sample");
         original.Element("descriptor")!.Value = "changed input";
         var snapshot = repository.GetAllElements();
         Assert.IsTrue(XNode.DeepEquals(expected, snapshot.Single()));
         snapshot.Single().Element("descriptor")!.Value = "changed output";
         repository.StoreElement(new XElement("revocation"), "revocation-sample");
-        Assert.AreEqual(1, snapshot.Count);
+        Assert.HasCount(1, snapshot);
         var current = repository.GetAllElements();
-        Assert.AreEqual(2, current.Count);
+        Assert.HasCount(2, current);
         Assert.IsTrue(XNode.DeepEquals(expected, current.First()));
         Assert.AreEqual("revocation", current.Last().Name.LocalName);
     }
@@ -98,9 +98,9 @@ public sealed class WebDataProtectionTests
         var now = DateTimeOffset.UtcNow;
         var key = manager.CreateNewKey(now, now.AddDays(90));
         Assert.AreEqual(key.KeyId, manager.GetAllKeys().Single().KeyId);
-        Assert.AreEqual(1, firstRepository!.GetAllElements().Count);
-        Assert.AreEqual(0, secondRepository!.GetAllElements().Count);
-        Assert.AreEqual(0, second.GetRequiredService<IKeyManager>().GetAllKeys().Count);
+        Assert.HasCount(1, firstRepository!.GetAllElements());
+        Assert.IsEmpty(secondRepository!.GetAllElements());
+        Assert.IsEmpty(second.GetRequiredService<IKeyManager>().GetAllKeys());
     }
 
     /// <summary>

@@ -9,9 +9,9 @@
 
 ## Search strategy
 
-`search_memories` performs **project-scoped lexical full-text search** over eligible ordinary Markdown files. It is implemented by a bounded read-only ripgrep (`rg`) subprocess resolved through the server's `PATH`, using an internal JSONL stream. The server requires ripgrep 15.2.0 or later with PCRE2 support. It does **not** provide embeddings, semantic search, reranking, a note graph, an index service, or an arbitrary command shell.
+Project-scoped lexical search of eligible Markdown via bounded read-only `rg` (PATH, >=15.2.0 with PCRE2, internal JSONL). No embeddings, semantic ranking, graph, index or shell. Defaults: case-insensitive literal, `lines` view.
 
-Start simply with `context_id` and a meaningful `query`; the defaults use **case-insensitive literal** matching and a `lines` view. Search for alternate English wording, identifiers, acronyms, and relevant synonyms; translate natural-language search terms as appropriate without changing the user's communication language. If needed, use a filename inventory via `list_memories` to locate specific topic notes. When a query returns too many matches, request `output.view: files` to identify candidate notes once per path, then read only relevant ones. Use `counts` for quantitative questions, not as a relevance score. When a query returns no matches, try useful alternative terms or a broader eligible scope before concluding no relevant note exists. Read authoritative matches through `read_memory` rather than treating clipped excerpts as complete documents.
+Start with meaningful query, alternate English wording/identifiers/acronyms/synonyms; translate search terms as appropriate, not conversation. Use `list_memories` for navigation/unfamiliar terminology, existing overview for topics/links. Many hits: `output.view: files` yields candidate paths once; read relevant notes. Use `counts` for quantities, not relevance. True empty: try alternative terms/broader eligible scope. Read authoritative matches with `read_memory`, not clipped excerpts.
 
 ## Inputs and option groups
 
@@ -25,7 +25,7 @@ Start simply with `context_id` and a meaningful `query`; the defaults use **case
 }
 ```
 
-**Illustrative input only:** `chat:MyProject` is an unbound example, not an asserted working connection. Do not submit a placeholder as an actual context. The basic call needs only `context_id` and `query`; omit optional groups unless they help. For a topic with multiple names, set `match.alternatives` to additional terms (OR, not AND). For example, a query of `authentication` with `alternatives: ["bearer token", "access control"]` and `output.view: files` finds candidate note paths without returning every matching line.
+Illustrative unbound context only; never submit placeholders. Only `context_id` and `query` required. Add options as needed, e.g. `match.alternatives: ["bearer token", "access control"]` (OR, not AND) and `output.view: files` to find candidate notes.
 
 Top-level fields:
 
@@ -81,13 +81,13 @@ All three views share `data.project_id`, `view`, `offset`, `limit`, `has_more`, 
 - **`files`**: `data.files` contains matching project-relative path strings, sorted for pagination.
 - **`counts`**: `data.counts` contains `{path, records, occurrences}`. `records` counts matching records; `occurrences` counts individual submatches, which may differ. If `max_hits_per_file` is set, counts reflect the retained records, not all possible hits.
 
-`has_more` means there are additional **eligible projected rows** beyond this page. `limited_by_request` means the per-file record cap discarded matches; a page with `has_more=false` is **not** necessarily exhaustive if this flag is true. Paging queries are live and are not immutable snapshots: concurrent authorized writes may change results between pages. Require the same project UUID across pages and subsequent related reads; stop if the project changes. When more rows are needed, advance `offset` by the number of rows actually returned for the same query and options; avoid silently combining changed queries or treating pages as a stable snapshot.
+`has_more`: more eligible projected rows; `limited_by_request`: per-file cap discarded hits (even `has_more=false` then not exhaustive). Live pages, not snapshots; concurrent writes can alter results. Require same UUID across pages/related reads; stop on change. Advance `offset` by actual row count, same query/options; never silently combine changed queries.
 
 ## Limits, errors, and completeness
 
-Search is bounded by project scope, exact path validation, Markdown-only selection, file-size and scan budgets, a twenty-second deadline (including search admission), and four concurrent search slots. The source currently limits full scan traversal to 4,096 inspected directory entries, a ten-second directory scan budget, and 16 MiB of inspected candidate bytes (including inspected files that are ineligible). Individual Markdown files exceeding 1 MiB or containing invalid UTF-8/NUL bytes are not searchable. Therefore even a successful empty result only describes eligible files within the requested scope. Excerpts and context lines may be clipped; always use `read_memory` for complete content.
+Bounded scope/path/Markdown selection, four global slots, 20-second deadline including admission. Traversal: 4096 inspected entries, 10 seconds, 16 MiB inspected candidate bytes (including inspected ineligible files). Files over 1 MiB or invalid UTF-8/NUL excluded. Empty success covers eligible scope only; read complete notes instead of clipped excerpts/context.
 
-`INVALID_ARGUMENT`, `INVALID_PATTERN`, `SCAN_LIMIT`, `SEARCH_TIMEOUT`, `SEARCH_UNAVAILABLE`, `SEARCH_IO`, `SEARCH_PROTOCOL`, and `SEARCH_FAILED` are tool failures, **not** proof of an empty search result. For oversized responses, reduce `output.limit` or context lines, or use `output.view: files` or `counts`. Output projection and `max_hits_per_file` are applied after collecting matches; they do not reliably reduce the scan budget. For `SCAN_LIMIT` or `SEARCH_TIMEOUT`, use `error.details.reason` to select an appropriate recovery step (see below). Include/exclude filters can reduce candidate text search but are applied after the initial managed directory selection, so they do not prevent a directory traversal limit. Retry only when appropriate. Never imply an incomplete scan or a capped result is exhaustive. Read-only search cannot change any Markdown file or create a binding.
+`INVALID_ARGUMENT`, `INVALID_PATTERN`, `SCAN_LIMIT`, `SEARCH_TIMEOUT`, `SEARCH_UNAVAILABLE`, `SEARCH_IO`, `SEARCH_PROTOCOL`, `SEARCH_FAILED` are failures, not empty results. For oversized responses reduce `output.limit`/context or use files/counts. Projection and per-file cap occur after match collection; do not reliably reduce scan budget. Include/exclude filters follow initial directory selection, so do not prevent traversal limits. For budget failures use actual `error.details.reason`; narrow appropriately, retry only if justified, never claim incomplete/capped results exhaustive. Search cannot mutate notes or bindings.
 
 ### Budget-specific recovery
 

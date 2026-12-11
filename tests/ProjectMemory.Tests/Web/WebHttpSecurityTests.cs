@@ -93,7 +93,10 @@ public sealed class WebHttpSecurityTests : ServerHostTestBase
                 using var mcp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, CookieContainer = cookies }) { BaseAddress = mcpAddress, Timeout = TimeSpan.FromSeconds(30) };
 
                 await VerifyListenerBoundaryAsync(web, mcp);
+                await VerifyExternalNavigationAsync(web, mcp, false);
                 var oldCookie = await SignInAndVerifyProtectionAsync(web, cookies);
+                // HttpClient does not enforce browser SameSite cookie delivery. Verify the boundary with a valid session explicitly.
+                await VerifyExternalNavigationAsync(web, mcp, true);
                 // Even a valid browser session cannot make administration routes available on the MCP port.
                 await VerifyStatusAsync(mcp, "/", HttpStatusCode.NotFound);
                 await VerifyStatusAsync(mcp, "/login", HttpStatusCode.NotFound);
@@ -143,6 +146,44 @@ public sealed class WebHttpSecurityTests : ServerHostTestBase
         var download = $"/downloads/projects/{Guid.NewGuid():D}";
         await VerifyStatusAsync(web, download, HttpStatusCode.Unauthorized);
         await VerifyStatusAsync(web, download + "/note?path=note.md", HttpStatusCode.Unauthorized);
+    }
+
+    private static async Task VerifyExternalNavigationAsync(HttpClient web, HttpClient mcp, bool authenticated)
+    {
+        foreach (var site in new[] { "same-site", "cross-site" })
+        {
+            using var workspace = await NavigateAsync(web, "/", site);
+            Assert.AreEqual(authenticated ? HttpStatusCode.OK : HttpStatusCode.Redirect, workspace.StatusCode);
+            if (!authenticated)
+            {
+                Assert.AreEqual("/login", workspace.Headers.Location?.OriginalString);
+            }
+
+            using var login = await NavigateAsync(web, "/login", site);
+            Assert.AreEqual(authenticated ? HttpStatusCode.Redirect : HttpStatusCode.OK, login.StatusCode);
+            if (authenticated)
+            {
+                Assert.AreEqual("/", login.Headers.Location?.OriginalString);
+            }
+            else
+            {
+                ReadAntiforgeryToken(await login.Content.ReadAsStringAsync());
+            }
+
+            using var wrongListener = await NavigateAsync(mcp, "/", site);
+            Assert.AreEqual(HttpStatusCode.NotFound, wrongListener.StatusCode);
+            using var download = await NavigateAsync(web, $"/downloads/projects/{Guid.NewGuid():D}", site);
+            Assert.AreEqual(HttpStatusCode.Forbidden, download.StatusCode);
+        }
+    }
+
+    private static async Task<HttpResponseMessage> NavigateAsync(HttpClient client, string path, string site)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("Sec-Fetch-Site", site);
+        request.Headers.Add("Sec-Fetch-Mode", "navigate");
+        request.Headers.Add("Sec-Fetch-Dest", "document");
+        return await client.SendAsync(request);
     }
 
     private static async Task<string> SignInAndVerifyProtectionAsync(HttpClient web, CookieContainer cookies)

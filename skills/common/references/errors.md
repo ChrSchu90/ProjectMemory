@@ -2,22 +2,13 @@
 
 ## Read the application result
 
-A tool can be delivered over MCP successfully while the **application** operation fails. Check the MCP `isError` flag when exposed and the structured or JSON-text envelope:
+Check MCP `isError` when exposed and actual structured/JSON-text envelope (illustrative, not executed):
 
 ```json
-{
-  "contract_version": "1.0",
-  "ok": false,
-  "data": null,
-  "error": {
-    "code": "CONTEXT_UNBOUND",
-    "message": "The exact context has no active binding.",
-    "details": null
-  }
-}
+{"contract_version":"1.0","ok":false,"data":null,"error":{"code":"CONTEXT_UNBOUND","message":"The exact context has no active binding.","details":null}}
 ```
 
-This is an **illustrative documented error shape**, not a recorded invocation. `error.details` is null for failures without budget diagnostics. For `SCAN_LIMIT` or `SEARCH_TIMEOUT`, it contains a fixed `reason`, the applied numeric `limit`, and its `unit`. Do not treat `data=null` as a successful empty result or invent additional tool fields. Some clients wrap application failures in a connector exception with its own code. If the actual Project Memory response is identifiable inside the wrapper, use its `error.code` for recovery rather than assuming the outer code describes the application failure. Do not infer an inner code if the client hides it. If the structured and text representations disagree, treat the result as ambiguous.
+Transport success is not application success. `details` is null except budget diagnostics (`reason`, `limit`, `unit`). Null data is not empty success. Use identifiable inner application `error.code` when clients wrap it; never infer a hidden code or fabricate fields. Disagreeing structured/text results are ambiguous.
 
 ## Fixed application codes from the current source
 
@@ -58,32 +49,18 @@ Other failures may be transport, cancellation, client approval, authentication, 
 
 ## Budget diagnostics
 
-For example, an exceeded candidate-byte budget produces the following error object (illustrative, not a recorded invocation):
-
-```json
-{
-  "code": "SCAN_LIMIT",
-  "message": "Scan limit reached. Narrow the selection or adjust the search options.",
-  "details": {
-    "reason": "candidate_bytes",
-    "limit": 16777216,
-    "unit": "bytes"
-  }
-}
-```
-
-The reason identifies the particular check that refused the operation, not the total work performed or an exhaustive diagnosis of other limits. The limit is the applied threshold, not the measured usage. These fields contain only fixed server-side diagnostics. See the reason-specific recovery guidance in [Search](search.md). The directory reasons also apply to `list_memories`. Patch budgets use `PATCH_LIMIT` with `patch_bytes` (2,097,152 bytes), `stdout_bytes` (65,536 bytes) or `stderr_bytes` (32,768 bytes); output budgets are cumulative across both Git invocations. `PATCH_TIMEOUT` uses `deadline` (20,000 milliseconds), including admission and lock waiting. The note-size limit uses `CONTENT_TOO_LARGE`. Git diagnostics are not exposed. If a client hides details or exposes an older schema, do not infer a reason: use the visible application code and recover conservatively.
+Budget details identify the refusing check and applied threshold, not measured usage, total work or all possible limits. E.g. `SCAN_LIMIT`, `candidate_bytes`, 16777216, `bytes` (illustrative). See [Search](search.md); directory reasons also apply to list. `PATCH_LIMIT` reasons: `patch_bytes` 2097152, `stdout_bytes` 65536, `stderr_bytes` 32768 (all bytes; output cumulative across both Git calls). `PATCH_TIMEOUT`: `deadline` 20000 milliseconds including admission/lock waiting. Note size uses `CONTENT_TOO_LARGE`; Git diagnostics not exposed. Hidden details/older schema: recover conservatively from visible code, do not infer reason.
 
 ## Safe recovery patterns
 
-**Hash conflict:** For a full replacement, reread the exact entire note; for a patch, reread all affected text and sufficient context; for a move, reread the source and verify the intended destination remains appropriate. Stay in the same context and verify that its `project_id` matches the originally intended project. Compare its updated content with the intended revision, merge carefully, obtain a new `content_hash`, and retry only if the combined change is justified. Incompatible decisions or uncertain authority require user input.
+**Hash conflict:** Reread same-context current note in original UUID (complete for update, affected text/context for patch, source and destination suitability for move). Reconcile concurrent edits before new hash/safe retry; incompatible decisions/uncertain authority require user input. See [Note operations](notes.md).
 
-**Project mismatch:** Stop scoped mutations based on the obsolete route. Verify the intended project with the user or trusted task configuration. A new UUID requires a newly justified operation, not an automatic retry.
+**Mismatch:** Stop obsolete-route mutations, confirm intended project with user/trusted configuration. A new UUID requires newly justified operation, not retry.
 
-**Ambiguous mutation outcome:** A timeout or disconnected response is not proof that a create/update/patch/move/delete or project rename failed. Inspect the exact target via `read_memory` or `resolve_context` when possible and verify both the original project UUID and current state. If the binding changed or cannot be resolved, the original mutation outcome remains unknown. For a move, verify both paths and the original UUID/hash. For a project rename or status/binding change, resolve a still-known active binding and verify the UUID and actual project state. For deletion, an unbound context alone is not proof of success; if pending, resume only with the same context and expected UUID after approval. Do not blindly repeat a mutation or claim it succeeded.
+**Ambiguous mutation:** Timeout/disconnect is not failure proof. Inspect exact target via read/resolve, verify original UUID and current state. Changed/unavailable binding leaves outcome unknown. Move: check both paths/UUID/hash. Rename/status/bind/unbind: resolve still-known active key and inspect UUID/state. Deletion: unbound alone not success; pending deletion may resume only with same approved context/UUID. No blind retry or unverified success.
 
-**Unbound/archived context:** Stop scoped memory operations in that context and continue the user's main task without memory if practical. Use `resolve_context` for the exact known context to inspect project state.
+**Unbound/archived:** Stop scoped memory; continue main task without it when feasible. Resolve exact known key to inspect state.
 
-**Search limit or failure:** Use the reported reason to narrow the scan scope or pattern, reduce requested context where appropriate, or report the issue to the operator. Retry only when justified, under the same context, or describe the limitation. For response size alone, request fewer rows or a compact projection. See [Search](search.md). For a genuinely successful empty search, try different wording, remove unnecessary filters, or use `list_memories` when further retrieval would be useful. Do not create duplicate notes based only on one narrowly worded query. `has_more` indicates paginated results; `limited_by_request` indicates a requested per-file hit cap. Neither a partial result nor a failed scan is exhaustive.
+**Search:** Use reported reason to narrow scope/pattern/context; retry only if justified in same context, or report issue. For response size alone use fewer rows/compact projection. On true empty success try alternatives/broader eligible scope or list; never create duplicates from one narrow query. `has_more` is pagination, `limited_by_request` per-file cap; neither capped/partial results nor failed scans are exhaustive. See [Search](search.md).
 
-**Client approval prompts:** Respect them. A rejection or missing required permission is not a reason to retry through another provider or tool. The `update_memory` and `patch_memory` tools are annotated destructive; approval may be required even for ordinary CAS updates. The service's `delete_project` is a single destructive call with no built-in confirmation step, and client dialogs are not guaranteed.
+**Approval:** Respect refusals/missing permissions; no retry via another provider/tool. Destructive update/patch can require client confirmation even for routine edits. Project deletion is one destructive call without built-in confirmation; client dialogs not guaranteed. See [Safety](safety.md).

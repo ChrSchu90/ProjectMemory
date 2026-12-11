@@ -69,7 +69,7 @@ internal static class WebRequestBoundary
     }
 
     /// <summary>
-    /// Accepts HTTP or HTTPS and rejects cross-origin browser operations, including WebSocket upgrades.
+    /// Accepts HTTP or HTTPS and rejects cross-origin browser operations except top-level GET navigation to the workspace or login page.
     /// </summary>
     /// <param name="request">The browser request; the reverse proxy must preserve its external Host.</param>
     /// <returns>Whether the browser request uses an allowed scheme and is same-origin or an origin-free safe navigation.</returns>
@@ -78,11 +78,17 @@ internal static class WebRequestBoundary
         if (!request.IsHttps && !string.Equals(request.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
             return false;
         var site = request.Headers["Sec-Fetch-Site"].ToString();
+        var upgrade = request.Headers.ContainsKey("Upgrade") || request.HttpContext.WebSockets.IsWebSocketRequest;
         if (site is "cross-site" or "same-site")
-            return false;
+        {
+            // External links may navigate to the workspace or login page, but not to other endpoints or embedded documents.
+            if (upgrade || !HttpMethods.IsGet(request.Method) || (request.Path != "/" && request.Path != "/login")
+                || request.Headers["Sec-Fetch-Mode"].ToString() != "navigate" || request.Headers["Sec-Fetch-Dest"].ToString() != "document")
+                return false;
+        }
+
         var origins = request.Headers.Origin;
-        var requireOrigin = !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)
-            || request.Headers.ContainsKey("Upgrade") || request.HttpContext.WebSockets.IsWebSocketRequest;
+        var requireOrigin = !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method) || upgrade;
         if (origins.Count == 0)
             return !requireOrigin;
         return origins.Count == 1 && Uri.TryCreate(origins[0], UriKind.Absolute, out var origin)
