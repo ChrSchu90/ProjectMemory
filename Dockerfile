@@ -31,7 +31,7 @@ RUN dotnet publish \
 
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS final
 
-ARG RIPGREP_VERSION=16.0.0
+ARG RIPGREP_MIN_VERSION=15.2.0
 ARG GIT_MIN_VERSION=2.54.1
 
 # Install required tools, dotnet dependencies etc.
@@ -39,21 +39,16 @@ RUN apk add --upgrade --no-cache \
         ca-certificates-bundle \
         curl \
         "git>=${GIT_MIN_VERSION}" \
+        "ripgrep>=${RIPGREP_MIN_VERSION}" \
         libgcc \
         libssl3 \
         libstdc++ \
         zlib \
     && /usr/bin/git --version \
+    && /usr/bin/rg --version \
+    && /usr/bin/rg --pcre2-version \
     && mkdir -p /app /data \
     && chmod 0777 /data
-
-# ToDo: If ripgrep 15.2.0 is released in stable repo use the default alpine repository instead.
-# Install specific ripgrep (https://github.com/BurntSushi/ripgrep) version for search
-RUN apk add --no-cache \
-        --repository https://dl-cdn.alpinelinux.org/alpine/edge/community \
-        "ripgrep=${RIPGREP_VERSION}-r0" \
-    && /usr/bin/rg --version \
-    && /usr/bin/rg --pcre2-version
 
 WORKDIR /app
 
