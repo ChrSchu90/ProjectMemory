@@ -15,7 +15,6 @@
             {
                 <MudMenuItem @key="project.MemoryProjectId" Icon="@(project.MemoryProjectId == Selected?.MemoryProjectId ? Icons.Material.Filled.Check : Icons.Material.Filled.Folder)" Disabled="@Disabled" OnClick="() => OnSelect.InvokeAsync(project)">
                     <span class="pm-project-option">@project.MemoryProjectName</span>
-                    <MudText Typo="Typo.caption">@(project.DeletionPending ? "Deletion pending" : project.Status.ToString())</MudText>
                 </MudMenuItem>
             }
         </ChildContent>
