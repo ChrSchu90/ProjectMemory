@@ -40,7 +40,7 @@ internal static class WebRequestBoundary
     }
 
     /// <summary>
-    /// Checks whether an unauthenticated browser may access a login route or one of its required stylesheets.
+    /// Checks whether an unauthenticated browser may access the login route or an explicitly allowed public asset.
     /// </summary>
     /// <param name="request">The request after the listener and browser origin checks.</param>
     /// <returns>Whether the request is needed before authentication.</returns>
@@ -48,10 +48,14 @@ internal static class WebRequestBoundary
     {
         if (request.Path == "/login")
             return HttpMethods.IsGet(request.Method) || HttpMethods.IsPost(request.Method);
+
         if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method))
             return false;
+
         // Use exact asset paths rather than granting access to the entire static asset directory.
-        return request.Path == "/_content/MudBlazor/MudBlazor.min.css" || request.Path == "/ProjectMemory.styles.css";
+        return request.Path == "/_content/MudBlazor/MudBlazor.min.css"
+               || request.Path == "/ProjectMemory.styles.css"
+               || request.Path == "/favicon.svg";
     }
 
     /// <summary>
